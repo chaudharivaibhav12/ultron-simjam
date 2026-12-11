@@ -18,7 +18,8 @@ DEFAULTS = {
     "parts": ["battery"],  # any of battery, antenna, sensor_cube, spare_wheel
     "seed": 1,
     "memory": True,
-    "rescue": True,  # space only: rescue objects about to drift out of reach
+    "rescue": True,
+    "perception": "truth",  # truth: the simulator's exact poses; vision: estimated from top_cam + side_cam  # space only: rescue objects about to drift out of reach
     "command": "Replace the rover's battery",
 }
 
@@ -36,6 +37,11 @@ def run_episode(**overrides) -> dict:
         raise ValueError("jolt must be between 0 and 2 m/s")
     SIM.reset(seed=int(c["seed"]), physics=c["physics"], robot=c["robot"])
     SIM.hud["task"] = c["command"]
+    if c["perception"] == "vision":
+        from rover.perception.vision import VisionTracker
+        SIM.tracker = VisionTracker(SIM, seed=int(c["seed"]))
+    elif c["perception"] != "truth":
+        raise ValueError("perception must be truth or vision")
     SIM.step(None, n=200)
     guard = SIM.guard = Guard(SIM, bool(c["rescue"])) if c["physics"] == "space" else None
     began = SIM.time
@@ -53,7 +59,7 @@ def run_episode(**overrides) -> dict:
     else:
         why = f"lost the {', '.join(lost)}" if lost else out["failures"][-1]["reason"] if out["failures"] else "not seated"
         SIM.set_state("FAILED", f"Failed: {why.replace('_', ' ')}")
-    tag = f"{c['policy']} {c['robot']} {c['physics']}"
+    tag = f"{c['policy']} {c['robot']} {c['physics']}" + (" vision" if c["perception"] == "vision" else "")
     return {
         "passed": passed,
         "summary": f"{'PASS' if passed else 'FAIL'} {tag}: {n}/{total} parts seated" + (f", {len(lost)} lost" if guard else ""),

@@ -28,6 +28,7 @@ ap.add_argument("--seeds", type=int, default=1, help="how many seeds to run, sta
 ap.add_argument("--jolt", type=float, default=0.015, help="kick strength in m/s, space only; 0 for none")
 ap.add_argument("--parts", default="battery", help="comma list: battery,antenna,sensor_cube,spare_wheel")
 ap.add_argument("--video", help="save an mp4 here")
+ap.add_argument("--perception", default="truth", choices=["truth", "vision"], help="vision: estimate positions from the cameras")
 ap.add_argument("--no-rescue", action="store_true", help="let drifting objects go, to compare")
 ap.add_argument("--no-memory", action="store_true")
 ap.add_argument("--list", action="store_true")
@@ -40,7 +41,7 @@ if a.list:
     sys.exit(0)
 
 rs, ps = a.robots.split(","), a.physics.split(",")
-common = dict(policy=a.policy, jolt=a.jolt, memory=not a.no_memory, rescue=not a.no_rescue, parts=a.parts.split(","))
+common = dict(policy=a.policy, jolt=a.jolt, memory=not a.no_memory, rescue=not a.no_rescue, parts=a.parts.split(","), perception=a.perception)
 writer = None
 if a.video:
     import imageio

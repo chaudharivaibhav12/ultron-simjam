@@ -51,3 +51,17 @@ def test_policy(policy, robot, physics):
 def test_slow_policy_earth(policy, robot):
     r = run_episode(robot=robot, physics="earth", policy=policy, seed=1)
     assert r["passed"] == SLOW[policy]["earth"], f"{r['summary']} {r['metrics']['failures']}"
+
+
+@pytest.mark.skipif(not os.environ.get("RUN_SLOW"), reason="slow, needs rendering: set RUN_SLOW=1")
+@pytest.mark.parametrize("robot", ROBOTS)
+def test_vision_sees_battery(robot):
+    """Cameras alone place the resting battery within 6 mm and 10 degrees."""
+    from rover.perception.vision import VisionTracker
+    from rover.sim.env import SIM
+    SIM.reset(seed=1, physics="space", robot=robot)
+    SIM.tracker = VisionTracker(SIM)
+    SIM.step(None, n=100)
+    SIM.true_pose("battery")   # the tracker updates when asked
+    assert SIM.tracker.error_mm("battery") < 6.0
+    assert SIM.tracker.angle_error_deg("battery") < 10.0

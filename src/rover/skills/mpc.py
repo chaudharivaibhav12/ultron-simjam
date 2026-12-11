@@ -12,7 +12,7 @@ import mujoco
 import numpy as np
 from mujoco import rollout
 
-from rover.sim.env import Action
+from rover.sim.env import LOOSE, Action
 from rover.skills import SkillResult, catch, openloop, scripted
 
 K = 48          # sampled plans per decision
@@ -51,6 +51,15 @@ class Planner:
         ctrl[:, :, sim._grip_act] = r.gripper_open + gripper * (r.gripper_closed - r.gripper_open)
         st = np.empty(mujoco.mj_stateSize(m, self.state))
         mujoco.mj_getState(m, sim.data, st, self.state)
+        if sim.tracker is not None:     # vision mode: the world model starts from what the cameras see
+            for o in LOOSE:
+                try:
+                    p, q, v = sim.true_pose(o)
+                except LookupError:
+                    continue
+                j = m.joint(f"{o}_free")
+                st[1 + j.qposadr[0]:1 + j.qposadr[0] + 7] = np.concatenate([p, q])
+                st[1 + m.nq + j.dofadr[0]:1 + m.nq + j.dofadr[0] + 6] = np.concatenate([v, np.zeros(3)])
         _, sens = rollout.rollout(m, self.datas, np.tile(st, (K, 1)), ctrl)
         sens = sens[:, SUB - 1::SUB]                                    # (K, H, nsensordata)
         goal = sens[..., self.a(f"mpc_{obj}_pos")] + offset             # predicted, not current

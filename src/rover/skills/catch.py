@@ -1,7 +1,7 @@
 """Catch a part that may be drifting, and seat the battery in the rover. Works on any robot YAML.
 
-Uses the simulator's true positions for now; perception can replace sim.true_pose
-later without changing the logic here.
+Reads parts only through sim.true_pose / sim.believed_rot / sim.slot_error(believed=True):
+the simulator's poses by default, the camera estimate with perception="vision".
 """
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def held(sim, obj) -> bool:
 
 def _turn(arm, obj):
     """Turn the gripper so its fingers close across the part's narrow side."""
-    R = arm.sim.data.body(obj).xmat.reshape(3, 3)
+    R = arm.sim.believed_rot(obj)
     # the direction the fingers close along: the battery's 35 mm side, across the antenna, through the wheel
     close = {"battery": R[:, 0], "antenna": np.cross(R[:, 2], [0, 0, 1]), "spare_wheel": R[:, 2]}.get(obj, R[:, 0])[:2]
     if np.linalg.norm(close) < 0.3:
@@ -209,12 +209,12 @@ def replace_battery(sim, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> Sk
         arm.go([here[0], here[1], max(here[2], slot[2] + 0.12)], tol=0.02, vmax=0.35)
         sim.set_state("REPAIRING", "Carrying it to the rover")
         # turn the hand so the battery ends up level and lined up with its slot (either way round fits)
-        bat = sim.data.body("battery").xmat.reshape(3, 3)
+        bat = sim.believed_rot("battery")
         hand = sim.data.site("robot/tcp").xmat.reshape(3, 3)
         arm.rot = max((np.eye(3), FLIP), key=lambda r: np.trace(r.T @ bat)) @ bat.T @ hand
         for _ in range(150):
             arm.toward(arm._fk(arm.q))
-            if sim.slot_error()[1] < 3:
+            if sim.slot_error(believed=True)[1] < 3:
                 break
         hold = arm.pos - sim.true_pose("battery")[0]
         arm.go(slot + hold + [0, 0, 0.12], tol=0.01, vmax=0.4)
@@ -224,7 +224,7 @@ def replace_battery(sim, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> Sk
         sim.set_state("REPAIRING", "Seating the battery")
         hold = arm.pos - sim.true_pose("battery")[0]
         end = sim.time + 6
-        while sim.slot_error()[0] > 0.004 and sim.time < end:
+        while sim.slot_error(believed=True)[0] > 0.004 and sim.time < end:
             arm.toward(slot + hold, vmax=0.1)
         if not sim.latch_battery():
             raise Fail("not_seated")
@@ -233,7 +233,7 @@ def replace_battery(sim, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> Sk
         arm.grip = 0.0
         arm.wait(0.3)
         arm.go(arm.pos + [0, 0, 0.15], tol=0.03, vmax=0.35)
-        if sim.slot_error()[0] > 0.008:
+        if sim.slot_error(believed=True)[0] > 0.008:
             raise Fail("not_seated")
         return SkillResult(True, "done", sim.time - start, ["battery"])
     except Fail as e:

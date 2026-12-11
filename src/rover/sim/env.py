@@ -48,6 +48,7 @@ class Sim:
         self.effects: dict = {}
         self._renderer = self._rendered_model = self._depth = None
         self.realtime = False   # True: run at real speed, so people can watch
+        self.tracker = None
         self.on_step = None     # called every 20 ms of simulated time, e.g. to record video
 
     # ---------- lifecycle ----------
@@ -68,6 +69,9 @@ class Sim:
             self.loose_body_ids = [self.model.body(n).id for n in scene.LOOSE]
             self.jolt_until, self.jolt_dv = -1.0, {}
             self.guard = None
+            if getattr(self, "tracker", None) is not None:
+                self.tracker.close()
+            self.tracker = None
             self._wall = None
             self._arm_qadr = [self.model.joint(j).qposadr[0] for j in self.robot.arm_joints]
             self._arm_act = [self.model.actuator(a).id for a in self.robot.arm_actuators]
@@ -123,12 +127,20 @@ class Sim:
             self.jolt_until = self.data.time + space_physics.JOLT_S
 
     # ---------- battery slot and mission display ----------
-    def slot_error(self):
-        """The battery's distance (m) and rotation (deg) from its seat in the rover."""
-        b = self.data.body("battery")
-        fit = max(abs(b.xquat[0]), abs(b.xquat[3]))  # it fits either way round
+    def slot_error(self, believed: bool = False):
+        """The battery's distance (m) and rotation (deg) from its seat in the rover.
+        believed=True: as the robot sees it (cameras, in vision mode); False: the truth, for the
+        slot's latch and for scoring."""
+        pos, quat, _ = self.true_pose("battery") if believed else self.exact_pose("battery")
+        fit = max(abs(quat[0]), abs(quat[3]))  # it fits either way round
         deg = np.degrees(2 * np.arccos(np.clip(fit, 0, 1)))
-        return float(np.linalg.norm(b.xpos - self.site_pos("slot_battery"))), float(deg)
+        return float(np.linalg.norm(pos - self.site_pos("slot_battery"))), float(deg)
+
+    def believed_rot(self, obj: str) -> np.ndarray:
+        """3x3 orientation of obj as the robot sees it."""
+        R = np.zeros(9)
+        mujoco.mju_quat2Mat(R, self.true_pose(obj)[1])
+        return R.reshape(3, 3)
 
     def latch_battery(self) -> bool:
         """The slot's magnet holds the battery, but only if it is really in place."""
@@ -172,6 +184,14 @@ class Sim:
         return self.data.site(name).xpos.copy()
 
     def true_pose(self, obj: str):
+        """Where the robot believes obj is: the simulator's exact pose, or the camera estimate
+        when a tracker is set (perception="vision"). Same outputs either way."""
+        if self.tracker is not None:
+            return self.tracker.pose(obj)
+        return self.exact_pose(obj)
+
+    def exact_pose(self, obj: str):
+        """Ground truth, for scoring and for the slot's own sensor; policies should use true_pose."""
         b = self.data.body(obj)
         v = self.model.joint(f"{obj}_free").dofadr[0]
         return b.xpos.copy(), b.xquat.copy(), self.data.qvel[v:v + 3].copy()
