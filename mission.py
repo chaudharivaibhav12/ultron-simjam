@@ -23,31 +23,38 @@ if sys.platform == "linux":
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src"))
 
 from rover import robots, skills  # noqa: E402
-from rover.runner import MISSION_PARTS, run_mission  # noqa: E402
+from rover.runner import MISSION_PARTS, SCENARIOS, run_mission  # noqa: E402
 from rover.sim.env import LOOSE, SIM  # noqa: E402
 from rover.sim.space_physics import JOLT_M_S  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument("--robot", default="ur5e", choices=robots.available())
+ap.add_argument("--scenario", default="repair", choices=list(SCENARIOS),
+                help="; ".join(f"{k}: {v['about']}" for k, v in SCENARIOS.items()))
+ap.add_argument("--list", action="store_true", help="list the scenarios and exit")
+ap.add_argument("--robot", "--robots", dest="robot", default="ur5e", help=f"one arm or a comma list: {', '.join(robots.available())}")
 ap.add_argument("--policy", default="scripted", choices=skills.POLICIES)
 ap.add_argument("--physics", default="space", choices=["earth", "moon", "space"])
 ap.add_argument("--perception", default="vision", choices=["truth", "vision"],
                 help="vision (default): the robot sees only through the cameras. truth: exact positions, as a ceiling")
 ap.add_argument("--parts", help=f"comma list, in order (default: {', '.join(MISSION_PARTS['space'])} in space)")
-ap.add_argument("--jolt", type=float, default=JOLT_M_S, help="thruster kick, m/s (space only)")
+ap.add_argument("--jolt", type=float, default=None, help=f"thruster kick, m/s (space only; default {JOLT_M_S})")
 ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--seeds", type=int, default=1)
-ap.add_argument("--randomize", action="store_true", help="move and turn every part a little, per seed")
+ap.add_argument("--randomize", action="store_true", default=None, help="move and turn every part a little, per seed")
 ap.add_argument("--no-rescue", action="store_true")
-ap.add_argument("--jeopardize", type=float, nargs="?", const=1.0, default=0.0,
+ap.add_argument("--jeopardize", type=float, nargs="?", const=1.0, default=None,
                 help="chance (0-1, default 1 if given) that each part is knocked out again right after it is fitted")
 ap.add_argument("--video", help="save an mp4 of the whole mission here")
 ap.add_argument("--view", action="store_true", help="afterwards, replay the mission in MuJoCo's 3D viewer")
 ap.add_argument("--speed", type=float, default=1.0, help="replay speed for --view")
 ap.add_argument("--json", help="write every stage result here")
 a = ap.parse_args()
+if a.list:
+    for k, v in SCENARIOS.items():
+        print(f"{k:10} {v['about']}")
+    sys.exit(0)
 
-parts = a.parts.split(",") if a.parts else MISSION_PARTS[a.physics]
+parts = a.parts.split(",") if a.parts else (SCENARIOS[a.scenario].get("parts") or MISSION_PARTS[a.physics])
 if set(parts) - set(LOOSE):
     ap.error(f"parts must be among {LOOSE}")
 
@@ -89,23 +96,34 @@ def show(stage):
 cur = {"seed": a.seed}
 
 
+arms = a.robot.split(",")
+if a.view and len(arms) > 1:
+    ap.error("--view replays one robot at a time")
+if set(arms) - set(robots.available()):
+    ap.error(f"robots must be among {robots.available()}")
 results, all_ok = [], True
-for seed in range(a.seed, a.seed + a.seeds):
+for robot, seed in [(r, sd) for r in arms for sd in range(a.seed, a.seed + a.seeds)]:
     cur["seed"] = seed
-    print(f"\nMISSION  {a.policy} on {a.robot}, {a.physics}, {a.perception}, seed {seed}" + (", randomized" if a.randomize else ""))
-    r = run_mission(on_stage=show, robot=a.robot, policy=a.policy, physics=a.physics, perception=a.perception,
-                    parts=parts, jolt=a.jolt if a.physics == "space" else 0.0, seed=seed, randomize=a.randomize,
-                    rescue=not a.no_rescue, jeopardize=a.jeopardize)
+    print(f"\nMISSION  {a.scenario}: {a.policy} on {robot}, {a.physics}, {a.perception}, seed {seed}" + (", randomized" if a.randomize or SCENARIOS[a.scenario].get("randomize") else ""))
+    r = run_mission(on_stage=show, scenario=a.scenario, robot=robot, policy=a.policy, physics=a.physics,
+                    perception=a.perception, parts=parts, jolt=a.jolt if a.physics == "space" else 0.0, seed=seed,
+                    randomize=a.randomize, rescue=not a.no_rescue, jeopardize=a.jeopardize)
     st = r["metrics"]["stages"]
     k = sum(s["passed"] for s in st)
     ok = r["passed"] and k == len(st)
     all_ok &= ok
     log.append((seed, SIM.time, f"MISSION {'PASS' if ok else 'FAIL'}: {k}/{len(st)} stages"))
     print(f"MISSION {'PASS' if ok else 'FAIL'}: {k}/{len(st)} stages  ({r['metrics']['sim_time_s']} s simulated, {r['metrics']['rescues']} rescues)")
-    results.append({"seed": seed, "passed": ok, "stages": st, "metrics": r["metrics"]})
+    results.append({"robot": robot, "seed": seed, "passed": ok, "stages": st, "metrics": r["metrics"]})
 
-if a.seeds > 1:
-    print(f"\nOVERALL {sum(x['passed'] for x in results)}/{len(results)} missions passed")
+if len(results) > 1:
+    print(f"\nRESULTS  {a.scenario}, {a.policy}, {a.physics}, {a.perception}")
+    for r_ in arms:
+        mine = [x for x in results if x["robot"] == r_]
+        stages = sum(sum(s_["passed"] for s_ in x["stages"]) for x in mine)
+        total = sum(len(x["stages"]) for x in mine)
+        print(f"  {r_:6} {sum(x['passed'] for x in mine)}/{len(mine)} missions passed   {stages}/{total} stages")
+    print(f"OVERALL {sum(x['passed'] for x in results)}/{len(results)} missions passed")
 if writer:
     writer.close()
 if a.json:
