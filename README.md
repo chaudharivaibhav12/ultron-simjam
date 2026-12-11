@@ -8,7 +8,7 @@ fails, because the antenna drifts out of reach.
 
 - Simulator: MuJoCo, our own scene, running inside this module (not `viam-labs:mujoco-sim`). It runs
   in a Viam cloud simulation or on any Linux (amd64) or Apple Silicon machine running viam-server.
-- Module: [`hackathons:gravity-swap`](https://app.viam.com/module/hackathons/gravity-swap), version 0.0.5
+- Module: [`hackathons:gravity-swap`](https://app.viam.com/module/hackathons/gravity-swap), version 0.0.6
 - Arms: Franka Panda (default) and UR5e with a Robotiq 2F-85 gripper
 - Team: Vaibhav, Julia, Vedant
 - Video: TODO
@@ -31,7 +31,7 @@ The config, in full:
 ```json
 {
   "modules": [
-    { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.5",
+    { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.6",
       "env": { "ROVER_PERCEPTION": "truth" } }
   ],
   "components": [
@@ -122,6 +122,10 @@ Any setting can go in the `run` command, for that run only, or in the service's 
 loose parts back (sensor cube and antenna in space; sensor cube and spare wheel on Earth and the Moon),
 keeping every part within reach throughout. It passes only if every stage passes. The same settings
 work here, for example `{"command": "mission", "physics": "earth"}`.
+A mission takes about 70 s at real speed. If the DoCommand box gives up waiting before it finishes,
+the mission keeps running: send `{"command": "status"}` afterwards to get its result.
+
+On our machine: `MISSION PASS: 5/5 stages`, with 2 rescues (the antenna, then the spare wheel), in 67.5 s.
 
 How reliable it is, in our checks with `ROVER_PERCEPTION=truth`:
 
@@ -155,7 +159,7 @@ python demo.py --seeds 5 --video run.mp4                # several seeds, saved a
 | You see | Why, and what to do |
 | --- | --- |
 | `scene-cam` is black in CONTROL | The module is still starting or has restarted. Check LOGS for `Modules successfully added`, then reopen the camera. |
-| `unknown resource type ... hackathons:gravity-swap:scene-cam not registered` in LOGS | The module didn't start. Version 0.0.4 crashes on start (`config.yaml` missing from the bundle): use 0.0.5. |
+| `unknown resource type ... hackathons:gravity-swap:scene-cam not registered` in LOGS | The module didn't start. Version 0.0.4 crashes on start (`config.yaml` missing from the bundle): use 0.0.5 or later (0.0.6 adds `mission`). |
 | `run` seems to hang | A run takes about 30 s at real speed, and only one runs at a time, so a second `run` waits for the first. Add `"realtime": false` to go faster. |
 | `run` returns FAIL with `lost the antenna` | Expected with `"rescue": false`. With rescue on, try `"seed": 1` to get our reference run. |
 | The arm moves slowly | `ROVER_PERCEPTION=truth` is missing from the module's `env`, so it is tracking from cameras at about half real time. |
@@ -187,7 +191,7 @@ python demo.py --seeds 5 --video run.mp4                # several seeds, saved a
 | Do | Command, from this directory |
 | --- | --- |
 | Build locally | `./setup.sh && ./build.sh` (makes `dist/main` and `dist/archive.tar.gz`) |
-| Publish a version (push to GitHub first: Viam builds from there) | `viam module build start --version 0.0.6 --ref <full commit sha>`, then check `viam module build list` |
+| Publish a version (push to GitHub first: Viam builds from there) | `viam module build start --version 0.0.7 --ref <full commit sha>`, then check `viam module build list` |
 | Hot reload onto one machine | `viam module reload --part-id <part id>` |
 
 ## License
