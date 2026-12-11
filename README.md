@@ -66,6 +66,8 @@ reach, it interrupts the current step, catches the part, parks it near the rover
 | `--jolt 0.04` | stronger thruster kick (m/s, space) |
 | `--no-rescue` | turn the guard off, to compare |
 | `--video out.mp4` | record the run |
+| `--scenario repair\|overhaul\|sabotage\|debris` | which long-horizon mission (`python mission.py --list` describes them) |
+| `--robots panda,ur5e,xarm7` | run every arm and print a pass-rate table |
 | `--view` | afterwards, replay the run in MuJoCo's 3D viewer (on macOS use `mjpython mission.py --view`) |
 
 `demo.py` runs the battery task alone, and runs grids such as `python demo.py --robots panda,ur5e,xarm7 --physics earth,space`.

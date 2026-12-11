@@ -186,6 +186,16 @@ class Sim:
             self.data.eq_active[eq] = 1
         return True
 
+    def storm(self, speed: float = 0.007):
+        """Every part starts tumbling slowly in a random direction (a debris field)."""
+        with self.lock:
+            for name in scene.PARTS:
+                v = self.model.joint(f"{name}_free").dofadr[0]
+                d = self.rng.normal(size=3)
+                self.data.qvel[v:v + 3] = speed * d / np.linalg.norm(d)
+                self.data.qvel[v + 3:v + 6] = self.rng.normal(0, 0.4, 3)
+        self.set_state("BROKEN", "Debris storm: every part is drifting")
+
     def knock_out(self, obj: str) -> str:
         """Jeopardize the task: undo a fitted part. Space: its dock lets go and a bump sends it drifting.
         Earth/moon: it is pulled out and left lying beside its slot. Returns what happened, for the log."""

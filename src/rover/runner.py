@@ -25,11 +25,25 @@ DEFAULTS = {
     "command": "Replace the rover's battery",
     "randomize": False,  # move and turn every part a little, differently for each seed
     "jeopardize": 0.0,  # chance each part, once fitted, is knocked out again (the brain must notice and redo it)
+    "jolt_each": False,  # kick the station before every part, not just the first
+    "storm": False,  # space only: every part starts drifting
 }
 
 # the long-horizon mission: fix the rover, then put the loose parts back, keeping everything in reach throughout
 MISSION_PARTS = {"space": ["battery", "sensor_cube", "antenna"], "earth": ["battery", "sensor_cube", "spare_wheel"],
                  "moon": ["battery", "sensor_cube", "spare_wheel"]}
+# long-horizon missions: each is a preset of the options below (any option given explicitly wins)
+SCENARIOS = {
+    "repair": {"about": "Replace the battery, then put the sensor cube and antenna back. One thruster jolt.",
+               "parts": None},
+    "overhaul": {"about": "Full overhaul: all four parts, wheel first, battery last. A thruster jolt before every part.",
+                 "parts": ["spare_wheel", "antenna", "sensor_cube", "battery"], "jolt_each": True},
+    "sabotage": {"about": "Repair, but every fitted part is knocked out again. Memory must notice and redo it.",
+                 "parts": None, "jeopardize": 1.0, "randomize": True},
+    "debris": {"about": "Debris storm: every part starts drifting. Corral them all and dock them before any escapes.",
+               "parts": ["battery", "sensor_cube", "antenna", "spare_wheel"], "storm": True, "jolt": 0.0},
+}
+
 STAGE_NAMES = {"battery": "Replace the battery", "sensor_cube": "Put the sensor cube back",
                "antenna": "Put the antenna back", "spare_wheel": "Put the spare wheel back"}
 
@@ -54,6 +68,8 @@ def run_episode(on_stage=None, **overrides) -> dict:
     elif c["perception"] != "truth":
         raise ValueError("perception must be truth or vision")
     SIM.step(None, n=200)
+    if c["storm"] and c["physics"] == "space":
+        SIM.storm()
     guard = SIM.guard = Guard(SIM, bool(c["rescue"])) if c["physics"] == "space" else None
     began = SIM.time
     stages, events = [], []
@@ -79,7 +95,7 @@ def run_episode(on_stage=None, **overrides) -> dict:
         if on_stage:
             on_stage(stage)
     out = run_command(c["command"], SIM, skill_registry.get(c["policy"]), Memory(bool(c["memory"])), parts, jolt, on_step=finished,
-                      jeopardize=float(c["jeopardize"]))
+                      jeopardize=float(c["jeopardize"]), jolt_each=bool(c["jolt_each"]))
     # the referee: seated or not is judged from the simulator's truth, never from the robot's cameras
     out["seated"] = [o for o in parts if _truly_seated(o)]
     n, total = len(out["seated"]), len(parts)
@@ -121,8 +137,12 @@ def run_episode(on_stage=None, **overrides) -> dict:
     }
 
 
-def run_mission(on_stage=None, **overrides) -> dict:
-    """The long-horizon mission: replace the battery, put the loose parts back, and (in space) lose nothing."""
+def run_mission(on_stage=None, scenario: str = "repair", **overrides) -> dict:
+    """A long-horizon mission (see SCENARIOS), judged stage by stage. Options given explicitly override the scenario's."""
+    if scenario not in SCENARIOS:
+        raise ValueError(f"scenario must be one of {list(SCENARIOS)}")
+    preset = {k: v for k, v in SCENARIOS[scenario].items() if k != "about"}
+    overrides = {**preset, **{k: v for k, v in overrides.items() if v is not None}}
     physics = overrides.get("physics") or DEFAULTS["physics"]
     overrides.setdefault("command", "Fix the rover: replace the battery, then put the loose parts back")
     if not overrides.get("parts"):
