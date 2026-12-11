@@ -22,6 +22,7 @@ from rover.runner import run_episode  # noqa: E402
 
 ROBOTS = available()
 PHYSICS = ["earth", "space"]
+JOLT = 0.03   # m/s, fixed here so the contract does not move when the demo default changes
 # policy -> physics -> expected pass
 EXPECTED = {
     "fake": {"earth": True, "space": True},
@@ -41,7 +42,7 @@ def test_robots_present():
 @pytest.mark.parametrize("robot", ROBOTS)
 @pytest.mark.parametrize("policy", list(EXPECTED))
 def test_policy(policy, robot, physics):
-    r = run_episode(robot=robot, physics=physics, policy=policy, seed=1)
+    r = run_episode(robot=robot, physics=physics, policy=policy, seed=1, jolt=JOLT)
     assert r["passed"] == EXPECTED[policy][physics], f"{r['summary']} {r['metrics']['failures']}"
 
 

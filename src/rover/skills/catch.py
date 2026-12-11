@@ -191,6 +191,15 @@ def catch(sim, obj, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
         return SkillResult(False, str(e), sim.time - start, [obj])
 
 
+def _grip_offset(sim, arm, samples: int = 6) -> np.ndarray:
+    """Gripper position minus battery position, averaged over a few camera frames."""
+    offs = []
+    for _ in range(samples):
+        offs.append(arm.pos - sim.true_pose("battery")[0])
+        arm.wait(0.1)
+    return np.median(offs, axis=0)
+
+
 def replace_battery(sim, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> SkillResult:
     """jolt (m/s): kick the station as the arm reaches for the battery. 0 for no kick.
     grabbed: the arm already holds the battery (other policies grasp their own way), so skip the catch."""
@@ -216,15 +225,16 @@ def replace_battery(sim, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> Sk
             arm.toward(arm._fk(arm.q))
             if sim.slot_error(believed=True)[1] < 3:
                 break
-        hold = arm.pos - sim.true_pose("battery")[0]
+        # where the battery sits in the hand: measured once, here, while the cameras can see it.
+        # It doesn't move in the grip, so from now on the arm's own joint readings place it exactly.
+        hold = _grip_offset(sim, arm)
         arm.go(slot + hold + [0, 0, 0.12], tol=0.01, vmax=0.4)
         arm.go(slot + hold + [0, 0, 0.04], tol=0.006, vmax=0.3)
         if not held(sim, "battery"):
             raise Fail("lost_grip")
         sim.set_state("REPAIRING", "Seating the battery")
-        hold = arm.pos - sim.true_pose("battery")[0]
         end = sim.time + 6
-        while sim.slot_error(believed=True)[0] > 0.004 and sim.time < end:
+        while np.linalg.norm(arm.pos - hold - slot) > 0.004 and sim.time < end:
             arm.toward(slot + hold, vmax=0.1)
         if not sim.latch_battery():
             raise Fail("not_seated")

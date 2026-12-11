@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import time
 
+import numpy as np
+
 from rover import skills as skill_registry
 from rover.brain.loop import run_command
 from rover.guard import Guard
 from rover.memory import Memory
-from rover.sim.env import LOOSE, SIM
+from rover.sim.env import LOOSE, SIM, SLOTS
 from rover.sim.space_physics import JOLT_M_S
 
 DEFAULTS = {
@@ -46,6 +48,8 @@ def run_episode(**overrides) -> dict:
     guard = SIM.guard = Guard(SIM, bool(c["rescue"])) if c["physics"] == "space" else None
     began = SIM.time
     out = run_command(c["command"], SIM, skill_registry.get(c["policy"]), Memory(bool(c["memory"])), parts, jolt)
+    # the referee: seated or not is judged from the simulator's truth, never from the robot's cameras
+    out["seated"] = [o for o in parts if _truly_seated(o)]
     n, total = len(out["seated"]), len(parts)
     if guard:
         if n == total:
@@ -68,6 +72,12 @@ def run_episode(**overrides) -> dict:
                     "events": guard.events[:20] if guard else []},
         "config": c,
     }
+
+
+def _truly_seated(obj: str) -> bool:
+    if obj == "battery":
+        return SIM.slot_error()[0] < 0.008
+    return float(np.linalg.norm(SIM.exact_pose(obj)[0] - SIM.site_pos(SLOTS[obj]))) < 0.03
 
 
 def run_grid(robots: list[str], physics: list[str], **overrides) -> dict:
