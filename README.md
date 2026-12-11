@@ -140,6 +140,32 @@ How reliable it is:
 | UR5e, space, rescue on / off | Not measured | 30/30 / 0/30 |
 | Earth and Moon | Not measured | 3/3 pass |
 
+### More missions, policies and a UI (module 0.0.7 and later)
+
+`mission` also takes a `scenario`. Each is a long-horizon task with PASS/FAIL per stage:
+
+| `"scenario"` | What happens |
+| --- | --- |
+| `repair` (default) | Replace the battery, then put the sensor cube and antenna back. One thruster jolt. |
+| `overhaul` | All four parts, wheel first and battery last, with a thruster jolt before every part. |
+| `sabotage` | The layout is randomized, and every fitted part is knocked out of its slot again. The robot's memory has to notice and redo it. |
+| `debris` | Every part starts drifting at once. Dock them all before any escapes. |
+
+For example: `{"command": "mission", "scenario": "sabotage", "robot": "xarm7", "policy": "mpc"}`.
+`"jeopardize": 0.5` knocks parts out with that chance in any scenario.
+
+`"policy": "mpc"` swaps the closed-loop controller for sampling-based model predictive control (MPPI). Every 40 ms it
+simulates 48 candidate arm motions 0.4 s ahead, using MuJoCo's physics as its world model, and runs the first step of
+the weighted best. Nothing is trained.
+
+For building a UI, `{"command": "options"}` returns every valid choice (robots, policies, worlds, scenarios,
+defaults), and `status` reports the stages finished so far while a mission runs. See
+[`docs/UI_COMMANDS.md`](docs/UI_COMMANDS.md).
+
+Our full sweep (MPC, seed 1, space, guard on cameras) is in [`docs/RESULTS.md`](docs/RESULTS.md):
+`sabotage` passes 8/8 on the xArm7 and `debris` passes 6/6 on the UR5e. The other combinations fail some stages,
+mostly an antenna drifting out of reach.
+
 ## Run it on your own computer (no Viam needed)
 
 On Linux or macOS with Python 3.10 or later (on Windows, use WSL):
@@ -158,6 +184,21 @@ python demo.py --seeds 5 --video run.mp4                # several seeds, saved a
 - The first run downloads the robot models from MuJoCo Menagerie (about 1 minute).
 - On a Linux computer with no screen (a server or WSL), set `export MUJOCO_GL=egl` first.
 - `demo.py` prints one `PASS` or `FAIL` line per run, with the same summary the Viam service returns.
+
+The long missions:
+
+```sh
+python mission.py --list                                       # the four scenarios
+python mission.py --scenario sabotage --robot xarm7 --policy mpc --perception truth
+python mission.py --scenario repair --robots panda,ur5e,xarm7 --seeds 3   # pass-rate table per arm
+python mission.py --scenario debris --robot ur5e --video debris.mp4
+mjpython mission.py --robot xarm7 --perception truth --view    # replay in MuJoCo's 3D viewer (macOS: mjpython)
+python reset.py --robot xarm7 --seed 4 --randomize             # print the starting layout for a seed
+sh scripts/run_all.sh                                          # every scenario x arm, one video and log each
+```
+
+`--perception vision` (mission.py's default) makes the arm steer from the cameras only. It's slower and less
+precise; `--perception truth` reads exact positions.
 
 ## What can go wrong
 
@@ -181,7 +222,10 @@ python demo.py --seeds 5 --video run.mp4                # several seeds, saved a
 | [`src/rover/sim/`](src/rover/sim/) | The MuJoCo scene, gravity, drift and jolt |
 | [`src/rover/robots/`](src/rover/robots/) | One YAML file per arm; adding an arm needs no code |
 | [`src/rover/perception/`](src/rover/perception/), [`src/rover/memory/`](src/rover/memory/) | Multi-camera RGB-D tracking with a Kalman filter, and the memory of where each part is |
+| [`src/rover/brain/loop.py`](src/rover/brain/loop.py) | Plan, run a skill, check, retry, and redo a finished step whose part was knocked out |
+| [`src/rover/skills/`](src/rover/skills/) | Policies: `scripted` (catch.py), `mpc`, `openloop`, `fake` |
 | [`demo.py`](demo.py) | Runs it locally, prints PASS or FAIL, saves video |
+| [`mission.py`](mission.py), [`reset.py`](reset.py) | The long missions with PASS/FAIL per stage; reset and print the start |
 
 ## Assets
 

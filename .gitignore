@@ -45,3 +45,7 @@ assets/ufactory_xarm7/
 assets/textures/earth.png
 assets/textures/hull.png
 assets/textures/deck.png
+videos/
+out/
+*.mp4
+MUJOCO_LOG.TXT

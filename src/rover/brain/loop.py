@@ -18,7 +18,7 @@ def rule_plan(command: str, parts: list[str]) -> list[dict]:
 
 
 def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], jolt: float = 0.0, on_step=None,
-                jeopardize: float = 0.0) -> dict:
+                jeopardize: float = 0.0, jolt_each: bool = False) -> dict:
     """on_step(step, ok, reason): called once each step is finished for good (after any retries), and with ok=None
     when something knocks a fitted part out.
     jeopardize: chance (0..1) that each part, once fitted, gets knocked out of its slot again. With memory on, the
@@ -38,7 +38,8 @@ def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], 
             break
         extra = {}
         if jolt and sim.physics == "space" and step["skill"] == "pick_place":
-            extra, jolt = {"jolt": jolt}, 0.0  # kick the station once, as the arm reaches for the first part
+            # kick the station as the arm reaches for the first part (jolt_each: for every part)
+            extra, jolt = {"jolt": jolt}, (jolt if jolt_each else 0.0)
         obs = perception.perceive(sim)
         mem.update_world(obs, sim.time, sim)
         res = skills[step["skill"]](sim, mem.world, **step["args"], **extra)

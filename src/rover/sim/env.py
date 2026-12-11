@@ -63,6 +63,7 @@ class Sim:
                 robots.attach(spec, new)
                 _add_planner_sensors(spec)
                 _add_docks(spec)
+                _add_show_cams(spec)
                 self.model = spec.compile()
                 self.robot = new
             self.data = mujoco.MjData(self.model)
@@ -185,6 +186,16 @@ class Sim:
             self.model.eq_data[eq, 10] = 1
             self.data.eq_active[eq] = 1
         return True
+
+    def storm(self, speed: float = 0.007):
+        """Every part starts tumbling slowly in a random direction (a debris field)."""
+        with self.lock:
+            for name in scene.PARTS:
+                v = self.model.joint(f"{name}_free").dofadr[0]
+                d = self.rng.normal(size=3)
+                self.data.qvel[v:v + 3] = speed * d / np.linalg.norm(d)
+                self.data.qvel[v + 3:v + 6] = self.rng.normal(0, 0.4, 3)
+        self.set_state("BROKEN", "Debris storm: every part is drifting")
 
     def knock_out(self, obj: str) -> str:
         """Jeopardize the task: undo a fitted part. Space: its dock lets go and a bump sends it drifting.
@@ -333,6 +344,14 @@ def _has_camera(m, c):
 
 # One shared Sim per process: the simjam-test service and the scene camera both use it.
 SIM = Sim()
+
+
+def _add_show_cams(spec):
+    """Extra views for scene-cam (attribute "camera"): diagonal three-quarter views of the workbench."""
+    for name, pos in (("diag_cam", (1.30, -1.20, 1.40)), ("diag_cam_left", (-1.05, -1.25, 1.35)),
+                      ("close_cam", (0.75, -0.65, 1.05))):
+        spec.worldbody.add_camera(name=name, pos=list(pos), mode=mujoco.mjtCamLight.mjCAMLIGHT_TARGETBODY,
+                                  targetbody="cam_target", fovy=42 if name != "close_cam" else 50)
 
 
 def _add_docks(spec):
