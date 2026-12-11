@@ -63,6 +63,7 @@ class Sim:
                 robots.attach(spec, new)
                 _add_planner_sensors(spec)
                 _add_docks(spec)
+                _add_show_cams(spec)
                 self.model = spec.compile()
                 self.robot = new
             self.data = mujoco.MjData(self.model)
@@ -343,6 +344,14 @@ def _has_camera(m, c):
 
 # One shared Sim per process: the simjam-test service and the scene camera both use it.
 SIM = Sim()
+
+
+def _add_show_cams(spec):
+    """Extra views for scene-cam (attribute "camera"): diagonal three-quarter views of the workbench."""
+    for name, pos in (("diag_cam", (1.30, -1.20, 1.40)), ("diag_cam_left", (-1.05, -1.25, 1.35)),
+                      ("close_cam", (0.75, -0.65, 1.05))):
+        spec.worldbody.add_camera(name=name, pos=list(pos), mode=mujoco.mjtCamLight.mjCAMLIGHT_TARGETBODY,
+                                  targetbody="cam_target", fovy=42 if name != "close_cam" else 50)
 
 
 def _add_docks(spec):
