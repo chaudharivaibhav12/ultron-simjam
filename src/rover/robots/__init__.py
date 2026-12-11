@@ -5,12 +5,13 @@ a TCP site called "robot/tcp", a gripper actuator, and the home pose.
 """
 from __future__ import annotations
 
-import importlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import mujoco
 import yaml
+
+from rover.sim.fetch_assets import fetch_model
 
 HERE = Path(__file__).resolve().parent
 PREFIX = "robot/"
@@ -50,23 +51,36 @@ def load(name: str) -> RobotSpec:
     )
 
 
-def _mjcf_path(description: str) -> str:
-    # "robot_descriptions.panda_mj_description" -> its MJCF_PATH (clones Menagerie once, ~1 min)
-    return importlib.import_module(description).MJCF_PATH
+def _load(path: str) -> mujoco.MjSpec:
+    spec = mujoco.MjSpec.from_file(str(fetch_model(path)))
+    for key in list(spec.keys):
+        spec.delete(key)
+    for body in spec.bodies[1:]:
+        body.gravcomp = 1  # real arms hold themselves up in any gravity
+    return spec
 
 
 def attach(scene: mujoco.MjSpec, robot: RobotSpec) -> None:
     """Attach the robot (and its gripper) to the scene's robot_base site, and add robot/tcp."""
     c = robot.raw
-    arm = mujoco.MjSpec.from_file(_mjcf_path(c["description"]))
+    arm = _load(c["description"])
+    k = float(c.get("gripper_strength", 1))
+    if k != 1:
+        act = arm.actuator(c["gripper_actuator"])
+        act.gainprm[0] *= k
+        act.biasprm[1] *= k
+        act.biasprm[2] *= k ** 0.5
     if c.get("gripper", "built_in") != "built_in":
-        grip = mujoco.MjSpec.from_file(_mjcf_path(c["gripper"]))
+        grip = _load(c["gripper"])
         mount = arm.site(c["gripper_mount_site"])
         mount.attach_body(grip.worldbody.first_body(), "gripper/", "")
     if "tcp_body" in c:
-        arm.body(c["tcp_body"]).add_site(name="tcp", pos=c.get("tcp_offset_m", [0, 0, 0]), size=[0.005] * 3)
+        hand = arm.body(c["tcp_body"])
+        hand.add_site(name="tcp", pos=c.get("tcp_offset_m", [0, 0, 0]), size=[0.005] * 3)
     else:
         tcp = arm.site(c["tcp_site"])
-        tcp.parent.add_site(name="tcp", pos=tcp.pos, quat=tcp.quat, size=[0.005] * 3)
+        hand = tcp.parent
+        hand.add_site(name="tcp", pos=tcp.pos, quat=tcp.quat, size=[0.005] * 3)
+    hand.add_camera(name="wrist_cam", pos=[0.07, 0, 0.02], quat=[0, 0.7071, 0.7071, 0], fovy=60)
     frame = scene.worldbody.add_frame(pos=scene.site("robot_base").pos + c.get("base_pos_m", [0, 0, 0]))
     frame.attach_body(arm.worldbody.first_body(), PREFIX, "")

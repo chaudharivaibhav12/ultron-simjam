@@ -10,8 +10,11 @@ if ! $PYTHON -m pip install pyinstaller -Uqq; then
     exit 1
 fi
 
-$PYTHON -m PyInstaller --onefile --paths src --collect-all viam --collect-all mujoco --collect-all robot_descriptions \
+# Bundle the robot models and textures, so the machine downloads nothing
+PYTHONPATH=src $PYTHON -m rover.sim.fetch_assets || exit 1
+
+$PYTHON -m PyInstaller --onefile --paths src --collect-all viam --collect-all mujoco \
     --collect-submodules rover --hidden-import="googleapiclient" \
-    --add-data "assets:assets" --add-data "src/rover/robots:rover/robots" src/main.py
+    --add-data "assets:assets" --add-data "src/rover/robots:rover/robots" src/main.py || exit 1
 
 tar -czvf dist/archive.tar.gz meta.json ./dist/main

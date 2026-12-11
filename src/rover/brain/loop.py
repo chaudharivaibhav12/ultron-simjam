@@ -4,29 +4,28 @@ from __future__ import annotations
 
 from rover import perception
 from rover.memory import Memory
-from rover.sim.env import LOOSE, SLOTS
+from rover.sim.env import SLOTS
 
 MAX_RETRIES = 2
 
 
-def rule_plan(command: str) -> list[dict]:
+def rule_plan(command: str, parts: list[str]) -> list[dict]:
     steps = [{"skill": "open_lid", "args": {}}]
-    steps += [{"skill": "pick_place", "args": {"obj": o, "target": SLOTS[o]}} for o in LOOSE]
+    steps += [{"skill": "pick_place", "args": {"obj": o, "target": SLOTS[o]}} for o in parts]
     steps += [{"skill": "close_lid", "args": {}}]
     return steps
 
 
-def run_command(command: str, sim, skills: dict, mem: Memory, jolt_at_step: int | None = None) -> dict:
-    mem.start_task(command, rule_plan(command))
+def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], jolt: float = 0.0) -> dict:
+    mem.start_task(command, rule_plan(command, parts))
     retries = 0
-    i = 0
     while (step := mem.next_step()) is not None:
-        i += 1
-        if jolt_at_step is not None and i == jolt_at_step and sim.physics == "space":
-            sim.jolt()
+        extra = {}
+        if jolt and sim.physics == "space" and step["skill"] == "pick_place":
+            extra, jolt = {"jolt": jolt}, 0.0  # kick the station once, as the arm reaches for the first part
         obs = perception.perceive(sim)
         mem.update_world(obs)
-        res = skills[step["skill"]](sim, mem.world, **step["args"])
+        res = skills[step["skill"]](sim, mem.world, **step["args"], **extra)
         sim.step(None, n=250)  # let things settle 0.5 s
         obs = perception.perceive(sim)
         mem.update_world(obs)
@@ -41,5 +40,5 @@ def run_command(command: str, sim, skills: dict, mem: Memory, jolt_at_step: int 
             mem.mark(step, "failed", res.reason if not res.ok else "not_in_slot")
             mem.failures.append({"step": step["skill"], "obj": obj, "reason": res.reason})
     obs = perception.perceive(sim)
-    seated = [o for o in LOOSE if perception.is_in_slot(obs, o)]
+    seated = [o for o in parts if perception.is_in_slot(obs, o)]
     return {"seated": seated, "failures": mem.failures, "steps": len(mem.plan), "retries": retries}

@@ -8,7 +8,7 @@ import numpy as np
 
 from rover.sim.env import LOOSE, SLOTS
 
-SLOT_TOL_M = 0.03      # placeholder until real slot cavities exist; spec target is 0.008
+SLOT_TOL_M = {"battery": 0.008}  # other parts use 0.03 until they have real slots
 STILL_M_S = 0.02
 
 
@@ -26,7 +26,7 @@ def perceive(sim) -> dict[str, ObjState]:
     for o in LOOSE:
         pos, _, vel = sim.true_pose(o)
         slot = SLOTS.get(o)
-        seated = slot and np.linalg.norm(pos - sim.site_pos(slot)) < SLOT_TOL_M and np.linalg.norm(vel) < STILL_M_S
+        seated = slot and np.linalg.norm(pos - sim.site_pos(slot)) < SLOT_TOL_M.get(o, 0.03) and np.linalg.norm(vel) < STILL_M_S
         out[o] = ObjState(pos, vel, sim.time, 1.0, slot if seated else None)
     return out
 

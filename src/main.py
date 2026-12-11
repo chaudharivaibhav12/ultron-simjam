@@ -1,4 +1,9 @@
 import asyncio
+import os
+import sys
+
+if sys.platform == "linux":
+    os.environ.setdefault("MUJOCO_GL", "egl")  # draw without a screen
 
 from viam.module.module import Module
 

@@ -4,11 +4,11 @@
   ],
   "components": [
     { "name": "scene-cam", "api": "rdk:component:camera", "model": "hackathons:gravity-swap:scene-cam",
-      "attributes": { "camera": "overview_cam", "width": 640, "height": 480 } }
+      "attributes": { "camera": "overview_cam", "width": 1280, "height": 720 } }
   ],
   "services": [
     { "name": "simjam-test", "api": "rdk:service:generic", "model": "hackathons:gravity-swap:simjam-test",
-      "attributes": { "robot": "panda", "policy": "scripted", "physics": "space", "jolt": false, "seed": 1,
+      "attributes": { "robot": "panda", "policy": "scripted", "physics": "space", "jolt": 0.06, "seed": 1,
                       "grid_robots": ["panda", "ur5e"], "grid_physics": ["earth", "space"] } }
   ]
 }

@@ -3,6 +3,8 @@
 Attributes (all optional) choose robot, policy and physics; any of them can be overridden per run:
     {"command": "run"}
     {"command": "run", "robot": "ur5e", "physics": "earth"}
+    {"command": "run", "jolt": 0.3}        # a kick too hard to catch: should FAIL
+    {"command": "run", "realtime": false}   # as fast as possible, instead of at watchable speed
     {"command": "run", "grid": true}          # every robot x physics in "grid_robots"/"grid_physics"
 """
 
@@ -28,7 +30,7 @@ from rover.runner import DEFAULTS, run_episode, run_grid  # noqa: E402
 from rover.sim.env import SIM  # noqa: E402
 
 LOGGER = getLogger(__name__)
-KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "command")
+KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "parts")
 
 
 class SimJamTest(Generic, EasyResource):
@@ -57,6 +59,8 @@ class SimJamTest(Generic, EasyResource):
     def reconfigure(self, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> None:
         a = struct_to_dict(config.attributes)
         self.cfg = {**DEFAULTS, **{k: a[k] for k in KEYS if k in a}}
+        self.realtime = bool(a.get("realtime", True))
+        self.busy = getattr(self, "busy", None) or asyncio.Lock()  # one run at a time: they share the simulator
         self.grid_robots = list(a.get("grid_robots", robots.available()))
         self.grid_physics = list(a.get("grid_physics", ["earth", "space"]))
 
@@ -68,6 +72,7 @@ class SimJamTest(Generic, EasyResource):
 
     async def run_task(self, overrides: dict) -> dict:
         c = {**self.cfg, **{k: overrides[k] for k in KEYS if k in overrides}}
+        SIM.realtime = bool(overrides.get("realtime", self.realtime))
         if overrides.get("grid"):
             return await asyncio.to_thread(run_grid, self.grid_robots, self.grid_physics,
                                            **{k: v for k, v in c.items() if k not in ("robot", "physics")})
@@ -92,9 +97,11 @@ class SimJamTest(Generic, EasyResource):
     async def do_command(self, command: Mapping[str, ValueTypes], *, timeout: Optional[float] = None, **kwargs):
         cmd = command.get("command")
         if cmd == "reset":
-            return await self.reset()
+            async with self.busy:
+                return await self.reset()
         if cmd == "run":
-            return await self.run(dict(command))
+            async with self.busy:
+                return await self.run(dict(command))
         if cmd == "status":
             return await self.status()
         raise ValueError(f"Unknown command {cmd!r}. Use reset, run or status.")

@@ -1,6 +1,6 @@
-# Franka Panda from MuJoCo Menagerie (fetched by robot_descriptions on first run)
+# Franka Panda. Models are MuJoCo Menagerie paths, downloaded on first run
 name: panda
-description: robot_descriptions.panda_mj_description
+description: franka_emika_panda/panda.xml
 gripper: built_in          # the Menagerie Panda includes its hand
 tcp_body: hand             # a "tcp" site is added on this body
 tcp_offset_m: [0, 0, 0.1034]
@@ -9,5 +9,6 @@ arm_actuators: [actuator1, actuator2, actuator3, actuator4, actuator5, actuator6
 gripper_actuator: actuator8
 gripper_open: 255
 gripper_closed: 0
-home_rad: [0, 0.3, 0, -1.8, 0, 2.1, 0.785]
+gripper_strength: 12      # Menagerie's hand squeezes with ~1 N and drops things; the real one does 70 N
+home_rad: [0, 0, 0, -1.5708, 0, 1.5708, -0.7853]
 base_pos_m: [0, 0, 0]      # relative to the robot_base site on the bench

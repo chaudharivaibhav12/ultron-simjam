@@ -5,7 +5,7 @@ Interface (do not change without telling the team):
     sim.reset(seed=1, physics="space", robot="panda")
     sim.step(action)                  # action = Action(arm_q=..., gripper=0..1) or None
     sim.jolt()                        # thruster jolt on every loose part
-    sim.render("front_cam")           # HxWx3 uint8
+    sim.render("front_cam")           # HxWx3 uint8; overview_cam also draws the mission display
     sim.g_vec                         # (3,) gravity, read it from here, never from XML
     sim.tcp_pose()                    # (pos(3), quat wxyz(4)) of robot/tcp
     sim.true_pose(obj)                # ground truth, ONLY for fake skills / expert recorder
@@ -13,6 +13,7 @@ Interface (do not change without telling the team):
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass
 
 import mujoco
@@ -20,8 +21,10 @@ import numpy as np
 
 from rover import robots
 from rover.paths import ASSETS
-from rover.sim import space_physics
+from rover.sim import hud, scene, space_physics
+from rover.sim.fetch_assets import ensure_scene
 
+LATCH_M, LATCH_DEG = 0.008, 10   # how close the battery must be for its slot to hold it
 LOOSE = ["battery", "antenna", "sensor_cube", "spare_wheel"]  # + screw_1..3 once A adds them
 SLOTS = {"battery": "slot_battery", "antenna": "slot_antenna", "sensor_cube": "slot_sensor", "spare_wheel": "slot_wheel"}
 
@@ -40,23 +43,27 @@ class Sim:
         self.robot: robots.RobotSpec | None = None
         self.physics = "earth"
         self.effects: dict = {}
-        self._renderer = None
+        self._renderer = self._rendered_model = None
+        self.realtime = False   # True: run at real speed, so people can watch
+        self.on_step = None     # called every 20 ms of simulated time, e.g. to record video
 
     # ---------- lifecycle ----------
     def reset(self, seed: int = 0, physics: str = "earth", robot: str = "panda", effects: dict | None = None):
         with self.lock:
             if self.robot is None or self.robot.name != robot:
+                ensure_scene()
                 spec = mujoco.MjSpec.from_file(str(self.scene_path))
-                self.robot = robots.load(robot)
-                robots.attach(spec, self.robot)
+                new = robots.load(robot)
+                robots.attach(spec, new)
                 self.model = spec.compile()
-                self._renderer = None
+                self.robot = new
             self.data = mujoco.MjData(self.model)
             self.rng = np.random.default_rng(seed)
             self.physics = physics
             self.effects = space_physics.set_world(self.model, self.data, physics, effects)
-            self.loose_body_ids = [self.model.body(n).id for n in LOOSE if _has_body(self.model, n)]
-            self.jolt_until, self.jolt_dir = -1.0, {}
+            self.loose_body_ids = [self.model.body(n).id for n in scene.LOOSE]
+            self.jolt_until, self.jolt_dv = -1.0, np.zeros(3)
+            self._wall = None
             self._arm_qadr = [self.model.joint(j).qposadr[0] for j in self.robot.arm_joints]
             self._arm_act = [self.model.actuator(a).id for a in self.robot.arm_actuators]
             self._grip_act = self.model.actuator(self.robot.gripper_actuator).id
@@ -64,10 +71,14 @@ class Sim:
             self.data.qpos[self._arm_qadr] = home
             self.data.ctrl[self._arm_act] = home
             self.data.ctrl[self._grip_act] = self.robot.gripper_open
-            if physics != "earth":  # loose parts start floating a little above the bench
-                for b in self.loose_body_ids:
-                    adr = self.model.jnt_qposadr[self.model.body_jntadr[b]]
-                    self.data.qpos[adr + 2] += 0.03 + 0.02 * self.rng.random()
+            for name in scene.LOOSE:
+                pos, quat = scene.START[physics][name]
+                adr = self.model.joint(f"{name}_free").qposadr[0]
+                jitter = self.rng.uniform(-0.02, 0.02, 2) if name == "battery" else (0, 0)
+                self.data.qpos[adr:adr + 3] = np.array(pos) + [*jitter, 0]
+                self.data.qpos[adr + 3:adr + 7] = np.array(quat) / np.linalg.norm(quat)
+            self.hud = {"task": "Replace the rover's battery"}
+            self.set_state("BROKEN", "Ready")
             mujoco.mj_forward(self.model, self.data)
 
     def step(self, action: Action | None = None, n: int = 10):
@@ -78,17 +89,53 @@ class Sim:
                 if action.gripper is not None:
                     r = self.robot
                     self.data.ctrl[self._grip_act] = r.gripper_open + action.gripper * (r.gripper_closed - r.gripper_open)
-            for _ in range(n):
-                self.data.xfrc_applied[:] = 0.0
-                space_physics.apply_effects(self, self.rng)
-                mujoco.mj_step(self.model, self.data)
+        while n > 0:
+            k = min(n, 10)
+            with self.lock:
+                for _ in range(k):
+                    self.data.xfrc_applied[:] = 0.0
+                    space_physics.apply_effects(self, self.rng)
+                    mujoco.mj_step(self.model, self.data)
+            n -= k
+            if self.on_step:
+                self.on_step()
+            if self.realtime:
+                now = time.monotonic()
+                if self._wall is None or now - self._wall > 0.5:
+                    self._wall = now
+                self._wall += k * self.model.opt.timestep
+                time.sleep(max(0.0, self._wall - now))
 
-    def jolt(self):
+    def jolt(self, speed: float = space_physics.JOLT_M_S):
+        """Thruster kick. speed: how fast loose objects end up moving, m/s."""
         with self.lock:
+            d = np.array([self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), self.rng.uniform(0.2, 0.8)])
+            self.jolt_dv = speed * d / np.linalg.norm(d)
             self.jolt_until = self.data.time + space_physics.JOLT_S
-            for b in self.loose_body_ids:
-                d = self.rng.normal(size=3)
-                self.jolt_dir[b] = d / np.linalg.norm(d)
+
+    # ---------- battery slot and mission display ----------
+    def slot_error(self):
+        """The battery's distance (m) and rotation (deg) from its seat in the rover."""
+        b = self.data.body("battery")
+        deg = np.degrees(2 * np.arccos(np.clip(abs(b.xquat[0]), 0, 1)))
+        return float(np.linalg.norm(b.xpos - self.site_pos("slot_battery"))), float(deg)
+
+    def latch_battery(self) -> bool:
+        """The slot's magnet holds the battery, but only if it is really in place."""
+        dist, deg = self.slot_error()
+        ok = dist < LATCH_M and deg < LATCH_DEG
+        if ok:
+            self.data.eq_active[self.model.equality("eq_battery").id] = 1
+        return ok
+
+    def set_state(self, state: str | None = None, step: str | None = None):
+        """Update the mission display and the rover's status light."""
+        if step is not None:
+            self.hud["step"] = step
+        if state is not None:
+            self.hud["state"] = state
+            color = {"REPAIRED": "green", "REPAIRING": "amber"}.get(state, "red")
+            self.model.geom("status_led").matid = self.model.material(color).id
 
     # ---------- reads ----------
     @property
@@ -113,7 +160,8 @@ class Sim:
 
     def true_pose(self, obj: str):
         b = self.data.body(obj)
-        return b.xpos.copy(), b.xquat.copy(), b.cvel[3:].copy()
+        v = self.model.joint(f"{obj}_free").dofadr[0]
+        return b.xpos.copy(), b.xquat.copy(), self.data.qvel[v:v + 3].copy()
 
     def set_obj_pose(self, obj: str, pos, quat=(1, 0, 0, 0)):
         """Teleport a loose part (used by fake skills only)."""
@@ -126,19 +174,16 @@ class Sim:
 
     def render(self, camera: str | int = -1, width: int = 640, height: int = 480) -> np.ndarray:
         with self.lock:
-            if self._renderer is None or (self._renderer.width, self._renderer.height) != (width, height):
-                self._renderer = mujoco.Renderer(self.model, height, width)
-            cam = camera if _has_camera(self.model, camera) else -1
+            r = self._renderer
+            if r is None or self._rendered_model is not self.model or (r.width, r.height) != (width, height):
+                if r is not None:
+                    r.close()
+                self._renderer, self._rendered_model = mujoco.Renderer(self.model, height, width), self.model
+            name = "robot/wrist_cam" if camera == "wrist_cam" else camera
+            cam = name if _has_camera(self.model, name) else -1
             self._renderer.update_scene(self.data, camera=cam)
-            return self._renderer.render()
-
-
-def _has_body(m, n):
-    try:
-        m.body(n)
-        return True
-    except KeyError:
-        return False
+            img = self._renderer.render()
+            return hud.draw(img, self) if camera == "overview_cam" else img
 
 
 def _has_camera(m, c):

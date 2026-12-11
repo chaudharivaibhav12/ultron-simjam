@@ -11,10 +11,10 @@ GRAVITY = {"earth": -9.81, "moon": -1.62, "space": 0.0}
 DEFAULT_EFFECTS = {
     "earth": {"drift": False, "bounce": False, "magnetic_tray": False},
     "moon": {"drift": False, "bounce": False, "magnetic_tray": False},
-    "space": {"drift": True, "bounce": False, "magnetic_tray": True},
+    "space": {"drift": False, "bounce": False, "magnetic_tray": False},
 }
 DRIFT_N = 0.002      # tiny random force per loose object, each step
-JOLT_N = 0.5         # thruster jolt: one push on every loose object
+JOLT_M_S = 0.06      # thruster jolt: how fast loose objects end up moving
 JOLT_S = 0.05
 
 
@@ -32,6 +32,6 @@ def apply_effects(sim, rng: np.random.Generator) -> None:
         for b in sim.loose_body_ids:
             sim.data.xfrc_applied[b, :3] += rng.normal(0.0, DRIFT_N, 3)
     if sim.jolt_until > sim.data.time:
-        for b in sim.loose_body_ids:
-            sim.data.xfrc_applied[b, :3] += sim.jolt_dir[b] * JOLT_N
+        for b in sim.loose_body_ids:  # the station is kicked, so every loose object gets the same change in velocity
+            sim.data.xfrc_applied[b, :3] += sim.model.body_mass[b] * sim.jolt_dv / JOLT_S
     # TODO(A): bounce (solref on loose geoms), magnetic tray (stick parts released on the tray)

@@ -1,7 +1,8 @@
 viam-sdk==0.86.0
 typing-extensions
-mujoco>=3.3
+mujoco==4.1.0
 numpy
 pyyaml
 pillow
-robot_descriptions
+imageio
+imageio-ffmpeg

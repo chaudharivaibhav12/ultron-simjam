@@ -1,5 +1,5 @@
 """Camera showing the module's own MuJoCo scene, so judges can watch on the CONTROL tab.
-Attributes: {"camera": "overview_cam", "width": 640, "height": 480}  (falls back to the free camera)."""
+Attributes: {"camera": "overview_cam", "width": 1280, "height": 720}  (falls back to the free camera)."""
 
 import io
 import os
@@ -37,11 +37,11 @@ class SceneCam(Camera, EasyResource):
     def reconfigure(self, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> None:
         a = struct_to_dict(config.attributes)
         self.cam = a.get("camera", "overview_cam")
-        self.w, self.h = int(a.get("width", 640)), int(a.get("height", 480))
+        self.w, self.h = int(a.get("width", 1280)), int(a.get("height", 720))
 
     def _jpeg(self) -> bytes:
         if SIM.model is None:
-            SIM.reset()
+            SIM.reset(physics="space")
         buf = io.BytesIO()
         Image.fromarray(SIM.render(self.cam, self.w, self.h)).save(buf, format="JPEG", quality=80)
         return buf.getvalue()
