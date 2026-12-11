@@ -2,13 +2,26 @@
 
     python -m sim.fetch_assets
 """
-import tarfile
+import re
+import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from .scene import ASSETS, build
 
 COMMIT = "526cc497b73413ecd990200b926be9357c6e6b26"
-URL = f"https://codeload.github.com/google-deepmind/mujoco_menagerie/tar.gz/{COMMIT}"
+URL = f"https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/{COMMIT}/franka_emika_panda/"
+
+
+def _get(name):
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(URL + name, timeout=30) as r:
+                return r.read()
+        except OSError:
+            if attempt == 3:
+                raise
+            time.sleep(1 + attempt)
 
 
 def fetch_panda():
@@ -16,15 +29,17 @@ def fetch_panda():
     if (dest / ".complete").exists():
         return
     print("downloading the Panda model (one time)...", flush=True)
-    with urllib.request.urlopen(URL, timeout=120) as r, tarfile.open(fileobj=r, mode="r|gz") as tar:
-        for m in tar:
-            parts = m.name.split("/", 2)
-            if len(parts) == 3 and parts[1] == "franka_emika_panda" and m.isfile() and ".." not in parts[2]:
-                out = dest / parts[2]
-                out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_bytes(tar.extractfile(m).read())
-            elif dest.exists():
-                break  # past the Panda's folder; skip the rest of the download
+    xml = _get("panda.xml")
+    files = sorted(set(re.findall(r'file="([\w.-]+)"', xml.decode())))
+
+    def save(name):
+        (dest / "assets" / name).write_bytes(_get("assets/" + name))
+
+    (dest / "assets").mkdir(parents=True, exist_ok=True)
+    (dest / "panda.xml").write_bytes(xml)
+    (dest / "LICENSE").write_bytes(_get("LICENSE"))
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(save, files))
     (dest / ".complete").touch()
 
 

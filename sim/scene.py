@@ -51,7 +51,7 @@ def textures():
     W, H = 2048, 1024
     e = np.asarray(Image.open(TEX / "earth_atmos_2048.jpg").convert("RGB").resize((W, H)), float) / 255
     c = Image.open(TEX / "earth_clouds_1024.png")
-    c = c.split()[-1] if c.mode in ("RGBA", "LA") else c.convert("L")
+    c = c.convert("RGBA").split()[-1] if c.mode in ("RGBA", "LA", "PA") or "transparency" in c.info else c.convert("L")
     c = c.resize((W, H), Image.BICUBIC).filter(ImageFilter.GaussianBlur(2.5))
     c = (np.asarray(c, float) / 255)[..., None] ** 2 * 0.55
     out = e * 1.15 * (1 - c) + c
