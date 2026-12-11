@@ -1,6 +1,6 @@
 {
   "modules": [
-    { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.6",
+    { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.7",
       "env": { "ROVER_PERCEPTION": "vision" } }
   ],
   "components": [

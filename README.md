@@ -8,7 +8,7 @@ fails, because the antenna drifts out of reach.
 
 - Simulator: MuJoCo, our own scene, running inside this module (not `viam-labs:mujoco-sim`). It runs
   in a Viam cloud simulation or on any Linux (amd64) or Apple Silicon machine running viam-server.
-- Module: [`hackathons:gravity-swap`](https://app.viam.com/module/hackathons/gravity-swap), version 0.0.6
+- Module: [`hackathons:gravity-swap`](https://app.viam.com/module/hackathons/gravity-swap), version 0.0.7
 - Arms: Franka Panda (default) and UR5e with a Robotiq 2F-85 gripper
 - Team: Vaibhav, Julia, Vedant
 - Video: TODO
@@ -31,7 +31,7 @@ The config, in full:
 ```json
 {
   "modules": [
-    { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.6",
+    { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.7",
       "env": { "ROVER_PERCEPTION": "vision" } }
   ],
   "components": [
@@ -140,7 +140,7 @@ How reliable it is:
 | UR5e, space, rescue on / off | Not measured | 30/30 / 0/30 |
 | Earth and Moon | Not measured | 3/3 pass |
 
-### More missions, policies and a UI (module 0.0.7 and later)
+### More missions, policies and a UI
 
 `mission` also takes a `scenario`. Each is a long-horizon task with PASS/FAIL per stage:
 
@@ -205,7 +205,7 @@ precise; `--perception truth` reads exact positions.
 | You see | Why, and what to do |
 | --- | --- |
 | `scene-cam` is black in CONTROL | The module is still starting or has restarted. Check LOGS for `Modules successfully added`, then reopen the camera. |
-| `unknown resource type ... hackathons:gravity-swap:scene-cam not registered` in LOGS | The module didn't start. Version 0.0.4 crashes on start (`config.yaml` missing from the bundle): use 0.0.5 or later (0.0.6 adds `mission`). |
+| `unknown resource type ... hackathons:gravity-swap:scene-cam not registered` in LOGS | The module didn't start. Version 0.0.4 crashes on start (`config.yaml` missing from the bundle): use 0.0.5 or later (0.0.6 adds `mission`; 0.0.7 adds scenarios and `options`). |
 | `run` seems to hang | A run takes about 30 s at real speed, and only one runs at a time, so a second `run` waits for the first. Add `"realtime": false` to go faster. |
 | `run` returns FAIL with `lost the antenna` | Expected with `"rescue": false`. With rescue on, try `"seed": 1` to get our reference run. |
 | A run takes longer than 30 s | The camera tracker needs a fast CPU: our Viam cloud machine keeps up, but a laptop took about 47 s per run. Set `ROVER_PERCEPTION` to `truth` in the module's `env` for full speed without cameras. |
