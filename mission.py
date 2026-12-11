@@ -123,9 +123,12 @@ if a.live:
     SIM.realtime = True
     th = threading.Thread(target=run_all, daemon=True)
     th.start()
-    with mujoco.viewer.launch_passive(SIM.model, SIM.data) as v:
+    view = mujoco.MjData(SIM.model)  # the viewer's own copy: each reset makes a new SIM.data, so copy the state in
+    with mujoco.viewer.launch_passive(SIM.model, view) as v:
         while v.is_running() and th.is_alive():
             with SIM.lock:
+                view.qpos[:], view.eq_active[:], view.time = SIM.data.qpos, SIM.data.eq_active, SIM.data.time
+                mujoco.mj_forward(SIM.model, view)
                 lines = [ln for _, _, ln in log[-8:]]
                 try:
                     v.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
