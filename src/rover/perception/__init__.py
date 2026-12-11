@@ -158,9 +158,10 @@ def perceive(sim) -> dict[str, ObjState]:
 def _truth(sim) -> dict[str, ObjState]:
     out = {}
     for o in LOOSE:
-        pos, _, vel = sim.true_pose(o)
+        pos, _, vel = sim.exact_pose(o)   # truth mode: the simulator's poses
+        exact, exact_vel = pos, vel
         slot = SLOTS.get(o)
-        seated = slot and np.linalg.norm(pos - sim.site_pos(slot)) < 0.008 and np.linalg.norm(vel) < 0.02
+        seated = slot and np.linalg.norm(exact - sim.site_pos(slot)) < SLOT_TOL_M.get(o, 0.03) and np.linalg.norm(exact_vel) < 0.02
         out[o] = ObjState(pos, vel, sim.time, 1.0, slot if seated else None)
     return out
 

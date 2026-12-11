@@ -13,6 +13,9 @@ ABOVE = 0.10   # m above the grasp / place point
 def pick_place(sim, world, obj: str, target: str = "", jolt: float = 0.0, **_):
     if obj == "battery":  # catches it if it drifts, seats it exactly
         return sim.guard.repair_battery(jolt) if sim.guard else catch.replace_battery(sim, jolt)
+    if obj in SLOTS:  # the other parts: catch, carry, set down
+        from rover.skills.openloop import with_rescue
+        return with_rescue(sim, obj, lambda first: catch.stow_part(sim, obj, jolt if first else 0.0))
     if jolt:
         sim.jolt(jolt)
     t0 = time.monotonic()

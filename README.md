@@ -111,6 +111,17 @@ Any setting can go in the `run` command, for that run only, or in the service's 
 | `"jolt": 0.05` | A stronger kick, in m/s (0 to 2; 0 means none) |
 | `"realtime": false` | Runs as fast as the computer can instead of at watchable speed |
 | `"grid": true` | Runs every robot (Panda, UR5e) in Earth and space, one row each; add `"realtime": false` |
+| `"policy": "openloop"` | A hardcoded baseline that doesn't react to drift, to compare with |
+| `"randomize": true` | Moves and turns every part a little at the start, differently for each seed |
+| `"robot": "xarm7"` | UFactory xArm7 (experimental: reliable on Earth, not yet in space) |
+| `"perception": "vision"` | The arm steers from the cameras only (experimental) |
+
+### The long mission
+
+`{"command": "mission"}` runs a longer task with PASS/FAIL per stage: replace the battery, then put the
+loose parts back (sensor cube and antenna in space; sensor cube and spare wheel on Earth and the Moon),
+keeping every part within reach throughout. It passes only if every stage passes. The same settings
+work here, for example `{"command": "mission", "physics": "earth"}`.
 
 How reliable it is, in our checks with `ROVER_PERCEPTION=truth`:
 

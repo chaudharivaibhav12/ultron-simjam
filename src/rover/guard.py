@@ -28,6 +28,8 @@ RELEASE_M_S = 0.008  # a released object drifting faster than this was pushed: g
 # rescue starts only if the part stays urgent for several checks in a row.
 WINDOW_S = 0.6     # speed = distance moved over about this long, clear sightings only
 CONFIRM = 3        # checks in a row (0.1 s apart) an object must be urgent before a rescue
+CONFIRM_N = 4        # camera speeds are noisy: only interrupt if the same part looks urgent this many checks in a row
+COOLDOWN_S = 4.0     # after a rescue, let the repair carry on this long before interrupting again
 
 
 class Preempt(Exception):
@@ -67,6 +69,8 @@ class Guard:
         self._next = 0.0
         self.seen: dict[str, list] = {}     # obj -> [(t, pos)] clear sightings in the last WINDOW_S
         self.streak: dict[str, int] = {}    # obj -> checks in a row it was urgent
+        self._streak: tuple[str | None, int] = (None, 0)
+        self._quiet_until = 0.0
         self.update()
 
     def note(self, what, obj):
@@ -124,7 +128,14 @@ class Guard:
         if not self.active or self.rescuing or self.committed:
             return
         obj = self.urgent(HOLDING_S if self.holding else EMPTY_S)
-        if obj and obj != self.target:
+        if not obj or obj == self.target:
+            self._streak = (None, 0)
+            return
+        n = self._streak[1] + 1 if self._streak[0] == obj else 1
+        self._streak = (obj, n)
+        lost_soon = self.tracks[obj]["exit_s"] < 1.5  # really about to go: no waiting
+        if lost_soon or (n >= CONFIRM_N and self.sim.time >= self._quiet_until):
+            self._streak = (None, 0)
             raise Preempt(obj)
 
     # ---------- actions ----------
@@ -204,6 +215,7 @@ class Guard:
             return False
         finally:
             self.rescuing = False
+            self._quiet_until = self.sim.time + COOLDOWN_S
             self.update()
 
     def repair_battery(self, jolt=0.0) -> SkillResult:

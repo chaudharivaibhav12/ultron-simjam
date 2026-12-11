@@ -3,9 +3,17 @@
 Attributes (all optional) choose robot, policy and physics; any of them can be overridden per run:
     {"command": "run"}
     {"command": "run", "robot": "ur5e", "physics": "earth"}
+    {"command": "run", "robot": "xarm7", "policy": "openloop"}   # the hardcoded baseline: FAILs in space
+    {"command": "run", "perception": "vision"}   # policies see only the cameras (experimental)
     {"command": "run", "jolt": 0.3}        # a kick too hard to catch: should FAIL
     {"command": "run", "realtime": false}   # as fast as possible, instead of at watchable speed
     {"command": "run", "grid": true}          # every robot x physics in "grid_robots"/"grid_physics"
+    {"command": "run", "randomize": true, "seed": 4}   # move and turn every part a little, per seed
+
+The long-horizon mission (battery, then the loose parts, keeping everything within reach), PASS/FAIL per stage:
+    {"command": "mission"}
+    {"command": "mission", "physics": "earth", "robot": "panda"}
+    {"command": "reset"}                      # back to the start, same layout for the same seed
 """
 
 import asyncio
@@ -26,11 +34,11 @@ from viam.utils import ValueTypes, struct_to_dict
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from rover import robots, skills  # noqa: E402
-from rover.runner import DEFAULTS, run_episode, run_grid  # noqa: E402
+from rover.runner import DEFAULTS, run_episode, run_grid, run_mission  # noqa: E402
 from rover.sim.env import SIM  # noqa: E402
 
 LOGGER = getLogger(__name__)
-KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "parts", "rescue")
+KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "parts", "rescue", "perception", "randomize")
 
 
 class SimJamTest(Generic, EasyResource):
@@ -52,6 +60,8 @@ class SimJamTest(Generic, EasyResource):
             raise ValueError(f"robot must be one of {robots.available()}")
         if "policy" in a and a["policy"] not in skills.POLICIES:
             raise ValueError(f"policy must be one of {skills.POLICIES}")
+        if "perception" in a and a["perception"] not in ("truth", "vision"):
+            raise ValueError("perception must be truth or vision")
         if "physics" in a and a["physics"] not in ("earth", "moon", "space"):
             raise ValueError("physics must be earth, moon or space")
         return [], []
@@ -66,7 +76,7 @@ class SimJamTest(Generic, EasyResource):
 
     async def reset(self) -> dict:
         c = self.cfg
-        await asyncio.to_thread(SIM.reset, int(c["seed"]), c["physics"], c["robot"])
+        await asyncio.to_thread(SIM.reset, int(c["seed"]), c["physics"], c["robot"], None, bool(c.get("randomize", False)))
         self.last_result = None
         return {"reset": True}
 
@@ -76,7 +86,15 @@ class SimJamTest(Generic, EasyResource):
         if overrides.get("grid"):
             return await asyncio.to_thread(run_grid, self.grid_robots, self.grid_physics,
                                            **{k: v for k, v in c.items() if k not in ("robot", "physics")})
-        r = await asyncio.to_thread(run_episode, **c)
+        if overrides.get("command") == "mission":
+            c.pop("command", None)
+            c["parts"] = overrides.get("parts")  # None: the mission's own list for this world
+            r = await asyncio.to_thread(run_mission, None, **c)
+            st = r["metrics"].get("stages", [])
+            r["summary"] = ("MISSION " + ("PASS" if r["passed"] else "FAIL") + f": {sum(x['passed'] for x in st)}/{len(st)} stages | "
+                            + " | ".join(f"{'PASS' if x['passed'] else 'FAIL'} {x['stage']}" for x in st))
+        else:
+            r = await asyncio.to_thread(run_episode, **c)
         r.pop("config", None)
         return r
 
@@ -99,9 +117,9 @@ class SimJamTest(Generic, EasyResource):
         if cmd == "reset":
             async with self.busy:
                 return await self.reset()
-        if cmd == "run":
+        if cmd in ("run", "mission"):
             async with self.busy:
                 return await self.run(dict(command))
         if cmd == "status":
             return await self.status()
-        raise ValueError(f"Unknown command {cmd!r}. Use reset, run or status.")
+        raise ValueError(f"Unknown command {cmd!r}. Use reset, run, mission or status.")

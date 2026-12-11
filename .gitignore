@@ -41,6 +41,7 @@ MUJOCO_LOG.TXT
 assets/franka_emika_panda/
 assets/universal_robots_ur5e/
 assets/robotiq_2f85/
+assets/ufactory_xarm7/
 assets/textures/earth.png
 assets/textures/hull.png
 assets/textures/deck.png

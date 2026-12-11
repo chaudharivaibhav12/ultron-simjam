@@ -1,7 +1,7 @@
 """Catch a part that may be drifting, and seat the battery in the rover. Works on any robot YAML.
 
-Uses the simulator's true positions for now; perception can replace sim.true_pose
-later without changing the logic here.
+Reads parts only through sim.true_pose / sim.believed_rot / sim.slot_error(believed=True):
+the simulator's poses by default, the camera estimate with perception="vision".
 """
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def held(sim, obj) -> bool:
 
 def _turn(arm, obj):
     """Turn the gripper so its fingers close across the part's narrow side."""
-    R = arm.sim.data.body(obj).xmat.reshape(3, 3)
+    R = arm.sim.believed_rot(obj)
     # the direction the fingers close along: the battery's 35 mm side, across the antenna, through the wheel
     close = {"battery": R[:, 0], "antenna": np.cross(R[:, 2], [0, 0, 1]), "spare_wheel": R[:, 2]}.get(obj, R[:, 0])[:2]
     if np.linalg.norm(close) < 0.3:
@@ -132,6 +132,7 @@ def _grab(arm, obj, jolt) -> tuple[bool, bool]:
     arm.rot = arm.home_rot
     _turn(arm, obj)
     offset, steady, jolt_at, drifting = 0.11, 0, None, False
+    stall, last = 0, arm.pos
     base = sim.site_pos("robot_base")
     arm.grip = 0.0
     end = sim.time + 12
@@ -154,6 +155,12 @@ def _grab(arm, obj, jolt) -> tuple[bool, bool]:
                 sim.guard.committed = True
         elif offset == 0 and err < 0.006:
             break
+        elif offset == 0 and err < 0.02 and not drifting:
+            # a thin part lying on a surface: the fingers touch down before the hand reaches its middle
+            stall = stall + 1 if np.linalg.norm(arm.pos - last) < 0.0005 else 0
+            if stall > 15:
+                break
+        last = arm.pos
         if sim.time > end or np.linalg.norm(p - base) > 1.0:
             raise Fail("out_of_reach")
         arm.toward(goal, vmax=0.5, feed=vel)
@@ -191,13 +198,39 @@ def catch(sim, obj, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
         return SkillResult(False, str(e), sim.time - start, [obj])
 
 
-def replace_battery(sim, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
-    """jolt (m/s): kick the station as the arm reaches for the battery. 0 for no kick."""
+def _grip_offset(sim, arm, samples: int = 6, obj: str = "battery") -> np.ndarray:
+    """Gripper position minus the part's position, averaged over a few camera frames."""
+    offs = []
+    for _ in range(samples):
+        offs.append(arm.pos - sim.true_pose(obj)[0])
+        arm.wait(0.1)
+    return np.median(offs, axis=0)
+
+
+def _spiral_search(sim, arm, center, radius=0.02, pitch=0.003, speed=0.03) -> bool:
+    """The camera estimate is a few mm off, so feel for the slot the way real robots insert pegs: small circles
+    growing outwards (and a little lower each turn) until the slot's magnet catches the battery."""
+    sim.set_state("REPAIRING", "Feeling for the slot")
+    r, a = 0.0, 0.0
+    while r < radius and sim.time < arm.deadline - 0.5:
+        a += speed * DT / max(r, 0.002)
+        r = pitch * a / (2 * np.pi)
+        p = center + [r * np.cos(a), r * np.sin(a), -0.002 * min(1.0, r / radius)]
+        arm.toward(p, vmax=0.08)
+        if sim.latch_battery():
+            return True
+    return False
+
+
+def replace_battery(sim, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> SkillResult:
+    """jolt (m/s): kick the station as the arm reaches for the battery. 0 for no kick.
+    grabbed: the arm already holds the battery (other policies grasp their own way), so skip the catch."""
     start = sim.time
     arm = arm or Arm(sim, time_limit)
-    got = catch(sim, "battery", jolt, arm=arm)
-    if not got.ok:
-        return got
+    if not grabbed:
+        got = catch(sim, "battery", jolt, arm=arm)
+        if not got.ok:
+            return got
     if sim.guard:
         sim.guard.holding = "battery"
     slot = sim.site_pos("slot_battery")
@@ -207,32 +240,79 @@ def replace_battery(sim, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
         arm.go([here[0], here[1], max(here[2], slot[2] + 0.12)], tol=0.02, vmax=0.35)
         sim.set_state("REPAIRING", "Carrying it to the rover")
         # turn the hand so the battery ends up level and lined up with its slot (either way round fits)
-        bat = sim.data.body("battery").xmat.reshape(3, 3)
+        bat = sim.believed_rot("battery")
         hand = sim.data.site("robot/tcp").xmat.reshape(3, 3)
         arm.rot = max((np.eye(3), FLIP), key=lambda r: np.trace(r.T @ bat)) @ bat.T @ hand
         for _ in range(150):
             arm.toward(arm._fk(arm.q))
-            if sim.slot_error()[1] < 3:
+            if sim.slot_error(believed=True)[1] < 3:
                 break
-        hold = arm.pos - sim.true_pose("battery")[0]
+        # where the battery sits in the hand: measured once, here, while the cameras can see it.
+        # It doesn't move in the grip, so from now on the arm's own joint readings place it exactly.
+        hold = _grip_offset(sim, arm)
         arm.go(slot + hold + [0, 0, 0.12], tol=0.01, vmax=0.4)
         arm.go(slot + hold + [0, 0, 0.04], tol=0.006, vmax=0.3)
         if not held(sim, "battery"):
             raise Fail("lost_grip")
         sim.set_state("REPAIRING", "Seating the battery")
-        hold = arm.pos - sim.true_pose("battery")[0]
         end = sim.time + 6
-        while sim.slot_error()[0] > 0.004 and sim.time < end:
+        while np.linalg.norm(arm.pos - hold - slot) > 0.004 and sim.time < end:
             arm.toward(slot + hold, vmax=0.1)
-        if not sim.latch_battery():
+        if not sim.latch_battery() and not _spiral_search(sim, arm, slot + hold):
             raise Fail("not_seated")
         if sim.guard:
             sim.guard.holding = None
         arm.grip = 0.0
         arm.wait(0.3)
         arm.go(arm.pos + [0, 0, 0.15], tol=0.03, vmax=0.35)
-        if sim.slot_error()[0] > 0.008:
+        if sim.slot_error(believed=True)[0] > 0.008:
             raise Fail("not_seated")
         return SkillResult(True, "done", sim.time - start, ["battery"])
     except Fail as e:
         return SkillResult(False, str(e), sim.time - start, ["battery"])
+
+
+def stow_part(sim, obj, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> SkillResult:
+    """Catch a loose part (antenna, sensor cube, spare wheel), carry it to its spot on the rover and let go there.
+    Unlike the battery there is no latch: the part has to stay put on its own, so the arm stops dead before releasing."""
+    from rover.sim.env import SLOTS
+    start = sim.time
+    name = obj.replace("_", " ")
+    arm = arm or Arm(sim, time_limit)
+    if not grabbed:
+        got = catch(sim, obj, jolt, arm=arm)
+        if not got.ok:
+            return got
+    if sim.guard:
+        sim.guard.holding = obj
+    slot = sim.site_pos(SLOTS[obj])
+    try:
+        arm.wait(0.1)
+        here = arm.pos
+        arm.go([here[0], here[1], max(here[2], slot[2] + 0.12)], tol=0.02, vmax=0.35)
+        sim.set_state("REPAIRING", f"Carrying the {name} to the rover")
+        hold = _grip_offset(sim, arm, obj=obj)
+        arm.go(slot + hold + [0, 0, 0.12], tol=0.01, vmax=0.4)
+        arm.go(slot + hold + [0, 0, 0.03], tol=0.006, vmax=0.3)
+        if not held(sim, obj):
+            raise Fail("lost_grip")
+        sim.set_state("REPAIRING", f"Placing the {name}")
+        end = sim.time + 5
+        while np.linalg.norm(arm.pos - hold - slot - [0, 0, 0.005]) > 0.004 and sim.time < end:
+            arm.toward(slot + hold + [0, 0, 0.005], vmax=0.08)
+        arm.wait(0.4)  # stop dead, so the part isn't flung when the fingers open
+        sim.dock(obj)  # the dock's magnet takes it, if it is close enough to its spot
+        if sim.guard:
+            sim.guard.holding = None
+        for k in range(60):  # open slowly, so the fingers don't flick it
+            arm.grip = 1.0 - (k + 1) / 60
+            arm.tick()
+        arm.wait(0.3)
+        arm.go(arm.pos + [0, 0, 0.12], tol=0.03, vmax=0.15)
+        arm.wait(0.5)
+        if np.linalg.norm(sim.true_pose(obj)[0] - slot) > 0.03:
+            raise Fail("not_placed")
+        sim.set_state("REPAIRING", f"{name.capitalize()} in place")
+        return SkillResult(True, "done", sim.time - start, [obj])
+    except Fail as e:
+        return SkillResult(False, str(e), sim.time - start, [obj])

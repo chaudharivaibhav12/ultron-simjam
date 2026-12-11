@@ -1,0 +1,12 @@
+# UFactory xArm7 with its own gripper, from MuJoCo Menagerie
+name: xarm7
+description: ufactory_xarm7/xarm7.xml
+gripper: built_in
+tcp_site: link_tcp
+arm_joints: [joint1, joint2, joint3, joint4, joint5, joint6, joint7]
+arm_actuators: [act1, act2, act3, act4, act5, act6, act7]
+gripper_actuator: gripper
+gripper_open: 0
+gripper_closed: 255
+home_rad: [0, -0.247, 0, 0.909, 0, 1.156, 0]
+base_pos_m: [0, 0, 0]

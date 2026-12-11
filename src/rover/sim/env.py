@@ -48,16 +48,21 @@ class Sim:
         self.effects: dict = {}
         self._renderer = self._rendered_model = self._depth = None
         self.realtime = False   # True: run at real speed, so people can watch
+        self.tracker = None
         self.on_step = None     # called every 20 ms of simulated time, e.g. to record video
 
     # ---------- lifecycle ----------
-    def reset(self, seed: int = 0, physics: str = "earth", robot: str = "panda", effects: dict | None = None):
+    def reset(self, seed: int = 0, physics: str = "earth", robot: str = "panda", effects: dict | None = None,
+              randomize: bool = False):
+        """randomize: move every part a few cm from its usual spot and turn it, differently for each seed."""
         with self.lock:
             if self.robot is None or self.robot.name != robot:
                 ensure_scene()
                 spec = mujoco.MjSpec.from_file(str(self.scene_path))
                 new = robots.load(robot)
                 robots.attach(spec, new)
+                _add_planner_sensors(spec)
+                _add_docks(spec)
                 self.model = spec.compile()
                 self.robot = new
             self.data = mujoco.MjData(self.model)
@@ -67,6 +72,9 @@ class Sim:
             self.loose_body_ids = [self.model.body(n).id for n in scene.LOOSE]
             self.jolt_until, self.jolt_dv = -1.0, {}
             self.guard = None
+            if getattr(self, "tracker", None) is not None:
+                self.tracker.close()
+            self.tracker = None
             self._wall = None
             self._arm_qadr = [self.model.joint(j).qposadr[0] for j in self.robot.arm_joints]
             self._arm_act = [self.model.actuator(a).id for a in self.robot.arm_actuators]
@@ -79,8 +87,18 @@ class Sim:
                 pos, quat = scene.START[physics][name]
                 adr = self.model.joint(f"{name}_free").qposadr[0]
                 jitter = self.rng.uniform(-0.02, 0.02, 2) if name == "battery" else (0, 0)
-                self.data.qpos[adr:adr + 3] = np.array(pos) + [*jitter, 0]
-                self.data.qpos[adr + 3:adr + 7] = np.array(quat) / np.linalg.norm(quat)
+                quat = np.array(quat, float) / np.linalg.norm(quat)
+                shift = np.array([*jitter, 0.0])
+                if randomize and name in scene.PARTS:
+                    shift = np.r_[self.rng.uniform(-0.03, 0.03, 2), self.rng.uniform(-0.03, 0.03) if physics == "space" else 0.0]
+                    spin = np.zeros(4)
+                    axis = self.rng.normal(size=3) if physics == "space" else np.array([0.0, 0.0, 1.0])
+                    mujoco.mju_axisAngle2Quat(spin, axis / np.linalg.norm(axis), self.rng.uniform(-np.pi, np.pi) if physics == "space" else self.rng.uniform(-0.6, 0.6))
+                    turned = np.zeros(4)
+                    mujoco.mju_mulQuat(turned, spin, quat)
+                    quat = turned
+                self.data.qpos[adr:adr + 3] = np.array(pos) + shift
+                self.data.qpos[adr + 3:adr + 7] = quat
             self.hud = {"task": "Replace the rover's battery"}
             self.set_state("BROKEN", "Ready")
             mujoco.mj_forward(self.model, self.data)
@@ -122,12 +140,20 @@ class Sim:
             self.jolt_until = self.data.time + space_physics.JOLT_S
 
     # ---------- battery slot and mission display ----------
-    def slot_error(self):
-        """The battery's distance (m) and rotation (deg) from its seat in the rover."""
-        b = self.data.body("battery")
-        fit = max(abs(b.xquat[0]), abs(b.xquat[3]))  # it fits either way round
+    def slot_error(self, believed: bool = False):
+        """The battery's distance (m) and rotation (deg) from its seat in the rover.
+        believed=True: as the robot sees it (cameras, in vision mode); False: the truth, for the
+        slot's latch and for scoring."""
+        pos, quat, _ = self.true_pose("battery") if believed else self.exact_pose("battery")
+        fit = max(abs(quat[0]), abs(quat[3]))  # it fits either way round
         deg = np.degrees(2 * np.arccos(np.clip(fit, 0, 1)))
-        return float(np.linalg.norm(b.xpos - self.site_pos("slot_battery"))), float(deg)
+        return float(np.linalg.norm(pos - self.site_pos("slot_battery"))), float(deg)
+
+    def believed_rot(self, obj: str) -> np.ndarray:
+        """3x3 orientation of obj as the robot sees it."""
+        R = np.zeros(9)
+        mujoco.mju_quat2Mat(R, self.true_pose(obj)[1])
+        return R.reshape(3, 3)
 
     def latch_battery(self) -> bool:
         """The slot's magnet holds the battery, but only if it is really in place."""
@@ -139,6 +165,55 @@ class Sim:
             self.model.eq_data[eq, 6:10] = (1, 0, 0, 0) if abs(q[0]) > abs(q[3]) else (0, 0, 0, 1)
             self.data.eq_active[eq] = 1
         return ok
+
+    def dock(self, obj: str, tol: float = 0.03) -> bool:
+        """The rover's dock (a magnet, like the battery's) holds a part where it was set down, if it is near its spot."""
+        if obj == "battery":
+            return self.latch_battery()
+        if np.linalg.norm(self.exact_pose(obj)[0] - self.site_pos(SLOTS[obj])) > tol:
+            return False
+        with self.lock:
+            eq = self.model.equality(f"eq_{obj}").id
+            r, b = self.data.body("rover"), self.data.body(obj)
+            R = r.xmat.reshape(3, 3)
+            inv, rel = np.zeros(4), np.zeros(4)
+            mujoco.mju_negQuat(inv, r.xquat)
+            mujoco.mju_mulQuat(rel, inv, b.xquat)
+            self.model.eq_data[eq, 0:3] = 0
+            self.model.eq_data[eq, 3:6] = R.T @ (b.xpos - r.xpos)
+            self.model.eq_data[eq, 6:10] = rel
+            self.model.eq_data[eq, 10] = 1
+            self.data.eq_active[eq] = 1
+        return True
+
+    def knock_out(self, obj: str) -> str:
+        """Jeopardize the task: undo a fitted part. Space: its dock lets go and a bump sends it drifting.
+        Earth/moon: it is pulled out and left lying beside its slot. Returns what happened, for the log."""
+        name = "battery" if obj == "battery" else obj
+        with self.lock:
+            eq = self.model.equality(f"eq_{name}").id
+            self.data.eq_active[eq] = 0
+            j = self.model.body(obj).jntadr[0]
+            a, v = self.model.jnt_qposadr[j], self.model.jnt_dofadr[j]
+            slot = self.site_pos(SLOTS[obj])
+            out = slot[:2] - np.array([-0.32, 0.0])  # away from the robot's base
+            out = out / max(1e-9, np.linalg.norm(out))
+            if self.physics == "space":
+                d = np.r_[0.3 * out, 1.0]  # mostly up, off the rover, and a little outwards
+                d /= np.linalg.norm(d)
+                self.data.qpos[a:a + 3] += [0, 0, 0.02]
+                self.data.qvel[v:v + 3] = 0.012 * d
+                self.data.qvel[v + 3:v + 6] = self.rng.normal(0, 0.3, 3)
+                how = f"{obj.replace('_', ' ')} knocked out of its slot, drifting"
+            else:
+                side = np.array([-out[1], out[0]]) * (1 if self.rng.random() < 0.5 else -1)
+                self.data.qpos[a:a + 2] = slot[:2] + 0.07 * side
+                self.data.qpos[a + 2] += 0.01
+                self.data.qvel[v:v + 6] = 0
+                how = f"{obj.replace('_', ' ')} pulled out of its slot"
+            mujoco.mj_forward(self.model, self.data)
+        self.set_state("BROKEN", how.capitalize() + "!")
+        return how
 
     def set_state(self, state: str | None = None, step: str | None = None):
         """Update the mission display and the rover's status light."""
@@ -171,6 +246,14 @@ class Sim:
         return self.data.site(name).xpos.copy()
 
     def true_pose(self, obj: str):
+        """Where the robot believes obj is: the simulator's exact pose, or the camera estimate
+        when a tracker is set (perception="vision"). Same outputs either way."""
+        if self.tracker is not None:
+            return self.tracker.pose(obj)
+        return self.exact_pose(obj)
+
+    def exact_pose(self, obj: str):
+        """Ground truth, for scoring and for the slot's own sensor; policies should use true_pose."""
         b = self.data.body(obj)
         v = self.model.joint(f"{obj}_free").dofadr[0]
         return b.xpos.copy(), b.xquat.copy(), self.data.qvel[v:v + 3].copy()
@@ -250,3 +333,21 @@ def _has_camera(m, c):
 
 # One shared Sim per process: the simjam-test service and the scene camera both use it.
 SIM = Sim()
+
+
+def _add_docks(spec):
+    """An inactive weld per loose part (not the battery, which the scene already has), switched on by Sim.dock()."""
+    for obj in SLOTS:
+        if obj != "battery":
+            spec.add_equality(name=f"eq_{obj}", type=mujoco.mjtEq.mjEQ_WELD, objtype=mujoco.mjtObj.mjOBJ_BODY,
+                              name1="rover", name2=obj, active=False)
+
+
+def _add_planner_sensors(spec):
+    """What the MPC policy reads from its rollouts: gripper pose, and where each part goes."""
+    S, O = mujoco.mjtSensor, mujoco.mjtObj
+    spec.add_sensor(name="mpc_tcp_pos", type=S.mjSENS_FRAMEPOS, objtype=O.mjOBJ_SITE, objname="robot/tcp")
+    spec.add_sensor(name="mpc_tcp_x", type=S.mjSENS_FRAMEXAXIS, objtype=O.mjOBJ_SITE, objname="robot/tcp")
+    spec.add_sensor(name="mpc_tcp_z", type=S.mjSENS_FRAMEZAXIS, objtype=O.mjOBJ_SITE, objname="robot/tcp")
+    for o in LOOSE:
+        spec.add_sensor(name=f"mpc_{o}_pos", type=S.mjSENS_FRAMEPOS, objtype=O.mjOBJ_BODY, objname=o)
