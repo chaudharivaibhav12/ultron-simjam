@@ -6,6 +6,9 @@ Interface (do not change without telling the team):
     sim.step(action)                  # action = Action(arm_q=..., gripper=0..1) or None
     sim.jolt()                        # thruster jolt on every loose part
     sim.render("front_cam")           # HxWx3 uint8; overview_cam also draws the mission display
+    sim.render("top_cam", 320, 240)   # ceiling camera, looking straight down; also "side_cam"
+    sim.depth("top_cam", 320, 240)    # HxW distances in metres
+    sim.pixel_to_world("top_cam", u, v, depth)   # -> world (x, y, z)
     sim.g_vec                         # (3,) gravity, read it from here, never from XML
     sim.tcp_pose()                    # (pos(3), quat wxyz(4)) of robot/tcp
     sim.true_pose(obj)                # ground truth, ONLY for fake skills / expert recorder
@@ -43,7 +46,7 @@ class Sim:
         self.robot: robots.RobotSpec | None = None
         self.physics = "earth"
         self.effects: dict = {}
-        self._renderer = self._rendered_model = None
+        self._renderer = self._rendered_model = self._depth = None
         self.realtime = False   # True: run at real speed, so people can watch
         self.on_step = None     # called every 20 ms of simulated time, e.g. to record video
 
@@ -184,6 +187,35 @@ class Sim:
             self._renderer.update_scene(self.data, camera=cam)
             img = self._renderer.render()
             return hud.draw(img, self) if camera == "overview_cam" else img
+
+    def depth(self, camera: str, width: int = 320, height: int = 240) -> np.ndarray:
+        """HxW depth image: metres from the camera, measured straight out along its view."""
+        with self.lock:
+            if self._depth is None or self._depth[0] is not self.model or self._depth[1:3] != (width, height):
+                if self._depth is not None:
+                    self._depth[3].close()
+                r = mujoco.Renderer(self.model, height, width)
+                r.enable_depth_rendering()
+                self._depth = (self.model, width, height, r)
+            r = self._depth[3]
+            r.update_scene(self.data, camera="robot/wrist_cam" if camera == "wrist_cam" else camera)
+            return r.render().copy()
+
+    def pixel_to_world(self, camera: str, u: float, v: float, depth: float, width: int = 320, height: int = 240) -> np.ndarray:
+        """World (x, y, z) of pixel (u right, v down) at the given depth from sim.depth()."""
+        f, pos, rot = self._camera(camera, height)
+        return pos + rot @ np.array([(u + 0.5 - width / 2) * depth / f, -(v + 0.5 - height / 2) * depth / f, -depth])
+
+    def world_to_pixel(self, camera: str, point, width: int = 320, height: int = 240):
+        """Pixel (u, v) and depth where a world point appears."""
+        f, pos, rot = self._camera(camera, height)
+        x, y, z = rot.T @ (np.asarray(point, float) - pos)
+        return width / 2 - 0.5 + f * x / -z, height / 2 - 0.5 - f * y / -z, -z
+
+    def _camera(self, name: str, height: int):
+        cam = self.data.camera("robot/wrist_cam" if name == "wrist_cam" else name)
+        fovy = float(self.model.cam_fovy[cam.id])
+        return height / 2 / np.tan(np.radians(fovy) / 2), cam.xpos.copy(), cam.xmat.reshape(3, 3).copy()
 
 
 def _has_camera(m, c):

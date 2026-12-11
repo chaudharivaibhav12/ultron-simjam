@@ -46,7 +46,7 @@ The robots x policies x physics layer, so any arm and any policy can be tested i
 | `battery`, `antenna`, `sensor_cube`, `spare_wheel` | free bodies | `<freejoint/>`, sizes and masses from the team spec |
 | `screw_1..3`, `hole_screw_1..3` | free bodies / sites | Stretch |
 | `lid`, `lid_hinge`, `lid_handle` | body / hinge / site | Stretch |
-| `front_cam`, `wrist_cam`, `overview_cam` | cameras | `overview_cam` is the demo view |
+| `front_cam`, `wrist_cam`, `overview_cam`, `top_cam` (ceiling), `side_cam` | cameras | `overview_cam` is the demo view |
 
 Rules:
 - Keep `<option ... integrator="implicitfast" cone="elliptic" impratio="10"/>`.
