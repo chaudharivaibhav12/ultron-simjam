@@ -16,8 +16,8 @@ import numpy as np
 from rover import perception
 from rover.skills import SkillResult, catch
 
-CENTER = np.array([0.08, 0.02, 0.60])
-R_INNER, R_MIDDLE, R_OUTER = 0.22, 0.29, 0.36  # m; all of it within reach of both arms
+CENTER = np.array([0.04, 0.02, 0.62])
+R_INNER, R_MIDDLE, R_OUTER = 0.28, 0.37, 0.45  # m; about as big as both arms can cover (83% measured, 77% at 0.50)
 STILL = 0.002      # m/s; slower than this counts as not moving
 SAFE_Z = 0.80      # carry height, above the floating parts
 EMPTY_S = 11.0     # with a free hand, rescue anything that would escape sooner than this

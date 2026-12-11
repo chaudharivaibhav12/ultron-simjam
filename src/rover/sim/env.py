@@ -112,10 +112,11 @@ class Sim:
 
     def jolt(self, speed: float = space_physics.JOLT_M_S):
         """Thruster kick: sends the battery and one other part drifting outwards at this speed, m/s."""
+        from rover.guard import CENTER
         with self.lock:
             other = LOOSE[self.rng.integers(1, len(LOOSE))]
             for name in ("battery", other):
-                out = self.data.body(name).xpos - np.array([0.08, 0.02, 0.60])  # centre of the spheres
+                out = self.data.body(name).xpos - CENTER
                 d = out / np.linalg.norm(out) + 0.5 * self.rng.uniform(-1, 1, 3)
                 self.jolt_dv[self.model.body(name).id] = speed * d / np.linalg.norm(d)
             self.jolt_until = self.data.time + space_physics.JOLT_S
