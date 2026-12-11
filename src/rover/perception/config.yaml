@@ -1,0 +1,16 @@
+# Perception settings. Cameras are the scene's own (assets/rover_bench.xml): top_cam looks
+# straight down from the ceiling (x, y), side_cam looks across the bench from +X (y, z).
+# front_cam is an extra oblique view that helps when the arm blocks one of the others.
+cameras: [top_cam, side_cam, front_cam]
+width: 320
+height: 240
+rate_hz: 10                 # perception updates per simulated second when attached to the sim
+detector: sim_seg           # sim_seg (MuJoCo instance masks) | viam (a Viam vision service, e.g. YOLOv8)
+viam:
+  vision_service: yolo      # name of the vision service on the machine
+  min_confidence: 0.4
+  label_map: {}             # detector class -> our object name, e.g. {"cell phone": "battery"}
+depth_noise_m: 0.002        # Gaussian noise added to the depth image (std at 1 m, grows with d^2)
+min_pixels: 12              # smaller masks are ignored
+objects: [battery, antenna, sensor_cube, spare_wheel, wrench, screwdriver]
+predict_horizons_s: [0.5, 1.0]

@@ -17,6 +17,10 @@ def rule_plan(command: str, parts: list[str]) -> list[dict]:
 
 
 def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], jolt: float = 0.0) -> dict:
+    # Track objects continuously while skills run, and keep memory up to date.
+    if perception.MODE == "vision":
+        perception.get().attach(sim, on_update=lambda o: mem.update_world(o, sim.time, sim))
+    mem.update_world(perception.perceive(sim), sim.time, sim)
     mem.start_task(command, rule_plan(command, parts))
     retries = 0
     while (step := mem.next_step()) is not None:
@@ -24,11 +28,11 @@ def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], 
         if jolt and sim.physics == "space" and step["skill"] == "pick_place":
             extra, jolt = {"jolt": jolt}, 0.0  # kick the station once, as the arm reaches for the first part
         obs = perception.perceive(sim)
-        mem.update_world(obs)
+        mem.update_world(obs, sim.time, sim)
         res = skills[step["skill"]](sim, mem.world, **step["args"], **extra)
         sim.step(None, n=250)  # let things settle 0.5 s
         obs = perception.perceive(sim)
-        mem.update_world(obs)
+        mem.update_world(obs, sim.time, sim)
         obj = step["args"].get("obj")
         ok = res.ok and (obj is None or perception.is_in_slot(obs, obj))
         if ok:
@@ -40,5 +44,7 @@ def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], 
             mem.mark(step, "failed", res.reason if not res.ok else "not_in_slot")
             mem.failures.append({"step": step["skill"], "obj": obj, "reason": res.reason})
     obs = perception.perceive(sim)
+    mem.update_world(obs, sim.time, sim)
     seated = [o for o in parts if perception.is_in_slot(obs, o)]
+    mem.finish_task("done" if len(seated) == len(parts) else "failed")
     return {"seated": seated, "failures": mem.failures, "steps": len(mem.plan), "retries": retries}
