@@ -105,7 +105,11 @@ Send these to the `simjam-test` service (CONFIGURE tab, the service's DoCommand 
 | `{"command": "mission", "jeopardize": 1, "perception": "vision"}` | the mission with parts knocked out again, cameras only |
 | `{"command": "run"}` | the battery task alone |
 | `{"command": "run", "grid": true}` | every robot × world |
-| `{"command": "status"}` | the last result |
+| `{"command": "options"}` | every valid choice, for a UI's dropdowns |
+| `{"command": "mission", "scenario": "sabotage"}` | one of the four long-horizon missions: repair, overhaul, sabotage, debris |
+| `{"command": "status"}` | during a mission: the stages done so far; afterwards: the last result |
+
+Building a UI on top of this? See [`docs/UI_COMMANDS.md`](docs/UI_COMMANDS.md): `{"command": "options"}` lists every choice, and `status` reports stages live during a mission.
 
 Any option above can be added as a key: `robot`, `policy`, `physics`, `perception`, `jolt`, `seed`, `randomize`,
 `rescue`, `jeopardize`.

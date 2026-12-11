@@ -12,7 +12,9 @@ Attributes (all optional) choose robot, policy and physics; any of them can be o
 
 The long-horizon mission (battery, then the loose parts, keeping everything within reach), PASS/FAIL per stage:
     {"command": "mission"}
-    {"command": "mission", "physics": "earth", "robot": "panda"}
+    {"command": "mission", "scenario": "sabotage", "robot": "panda", "policy": "mpc", "perception": "vision"}
+    {"command": "options"}                    # every choice, for building a UI's dropdowns
+    {"command": "status"}                     # during a mission: stages finished so far
     {"command": "reset"}                      # back to the start, same layout for the same seed
 """
 
@@ -34,11 +36,14 @@ from viam.utils import ValueTypes, struct_to_dict
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from rover import robots, skills  # noqa: E402
-from rover.runner import DEFAULTS, run_episode, run_grid, run_mission  # noqa: E402
+from rover.runner import DEFAULTS, SCENARIOS, run_episode, run_grid, run_mission  # noqa: E402
 from rover.sim.env import SIM  # noqa: E402
 
 LOGGER = getLogger(__name__)
-KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "parts", "rescue", "perception", "randomize")
+KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "parts", "rescue", "perception", "randomize",
+        "jeopardize", "jolt_each", "storm")
+WORLDS = ["earth", "moon", "space"]
+PERCEPTION = ["vision", "truth"]
 
 
 class SimJamTest(Generic, EasyResource):
@@ -62,23 +67,46 @@ class SimJamTest(Generic, EasyResource):
             raise ValueError(f"policy must be one of {skills.POLICIES}")
         if "perception" in a and a["perception"] not in ("truth", "vision"):
             raise ValueError("perception must be truth or vision")
-        if "physics" in a and a["physics"] not in ("earth", "moon", "space"):
+        if "physics" in a and a["physics"] not in WORLDS:
             raise ValueError("physics must be earth, moon or space")
+        if "scenario" in a and a["scenario"] not in SCENARIOS:
+            raise ValueError(f"scenario must be one of {list(SCENARIOS)}")
         return [], []
 
     def reconfigure(self, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> None:
         a = struct_to_dict(config.attributes)
-        self.cfg = {**DEFAULTS, **{k: a[k] for k in KEYS if k in a}}
+        self.attrs = {k: a[k] for k in KEYS if k in a}  # only what the config sets explicitly
+        self.cfg = {**DEFAULTS, **self.attrs}
+        self.scenario = a.get("scenario", "repair")
+        self.live: dict = {"running": False}
         self.realtime = bool(a.get("realtime", True))
         self.busy = getattr(self, "busy", None) or asyncio.Lock()  # one run at a time: they share the simulator
         self.grid_robots = list(a.get("grid_robots", robots.available()))
         self.grid_physics = list(a.get("grid_physics", ["earth", "space"]))
 
-    async def reset(self) -> dict:
-        c = self.cfg
+    async def reset(self, overrides: Optional[dict] = None) -> dict:
+        c = {**self.cfg, **{k: v for k, v in (overrides or {}).items() if k in KEYS}}
         await asyncio.to_thread(SIM.reset, int(c["seed"]), c["physics"], c["robot"], None, bool(c.get("randomize", False)))
         self.last_result = None
-        return {"reset": True}
+        return {"reset": True, "robot": c["robot"], "physics": c["physics"], "seed": int(c["seed"]),
+                "randomize": bool(c.get("randomize", False))}
+
+    @staticmethod
+    def options() -> dict:
+        """Everything a UI needs to build its dropdowns."""
+        return {
+            "commands": ["options", "reset", "run", "mission", "status"],
+            "robot": robots.available(),
+            "policy": [p for p in skills.POLICIES if p != "octo"],
+            "physics": WORLDS,
+            "perception": PERCEPTION,
+            "scenario": [{"name": k, "about": v["about"]} for k, v in SCENARIOS.items()],
+            "parts": ["battery", "sensor_cube", "antenna", "spare_wheel"],
+            "defaults": {"robot": DEFAULTS["robot"], "policy": DEFAULTS["policy"], "physics": DEFAULTS["physics"],
+                         "perception": DEFAULTS["perception"], "scenario": "repair", "seed": 1, "jolt": DEFAULTS["jolt"],
+                         "randomize": False, "jeopardize": 0.0, "rescue": True, "realtime": True},
+            "ranges": {"seed": [1, 1000], "jolt": [0.0, 0.1], "jeopardize": [0.0, 1.0]},
+        }
 
     async def run_task(self, overrides: dict) -> dict:
         c = {**self.cfg, **{k: overrides[k] for k in KEYS if k in overrides}}
@@ -87,9 +115,20 @@ class SimJamTest(Generic, EasyResource):
             return await asyncio.to_thread(run_grid, self.grid_robots, self.grid_physics,
                                            **{k: v for k, v in c.items() if k not in ("robot", "physics")})
         if overrides.get("command") == "mission":
-            c.pop("command", None)
-            c["parts"] = overrides.get("parts")  # None: the mission's own list for this world
-            r = await asyncio.to_thread(run_mission, None, **c)
+            scenario = overrides.get("scenario", self.scenario)
+            if scenario not in SCENARIOS:
+                raise ValueError(f"scenario must be one of {list(SCENARIOS)}")
+            # only options set explicitly (config or this command): the scenario decides the rest
+            explicit = {**self.attrs, **{k: overrides[k] for k in KEYS if k in overrides}}
+            if "parts" not in overrides:
+                explicit.pop("parts", None)
+            self.live = {"running": True, "scenario": scenario, "stages": [], "events": []}
+
+            def on_stage(st):
+                (self.live["events"] if "event" in st else self.live["stages"]).append(st)
+            r = await asyncio.to_thread(run_mission, on_stage, scenario, **explicit)
+            self.live["running"] = False
+            r["scenario"] = scenario
             st = r["metrics"].get("stages", [])
             r["summary"] = ("MISSION " + ("PASS" if r["passed"] else "FAIL") + f": {sum(x['passed'] for x in st)}/{len(st)} stages | "
                             + " | ".join(f"{'PASS' if x['passed'] else 'FAIL'} {x['stage']}" for x in st))
@@ -110,16 +149,24 @@ class SimJamTest(Generic, EasyResource):
         return result
 
     async def status(self) -> dict:
-        return self.last_result or {"passed": None, "summary": "no run yet", "metrics": {}}
+        """While a mission runs: the stages finished so far. Otherwise: the last result."""
+        if self.live.get("running"):
+            done = self.live["stages"]
+            return {"running": True, "passed": None, "scenario": self.live["scenario"],
+                    "summary": f"running: {len(done)} stages done", "stages": done, "events": self.live["events"],
+                    "sim_time_s": round(SIM.time, 1), "state": SIM.hud.get("state"), "step": SIM.hud.get("step")}
+        return {"running": False, **(self.last_result or {"passed": None, "summary": "no run yet", "metrics": {}})}
 
     async def do_command(self, command: Mapping[str, ValueTypes], *, timeout: Optional[float] = None, **kwargs):
         cmd = command.get("command")
+        if cmd == "options":
+            return self.options()
         if cmd == "reset":
             async with self.busy:
-                return await self.reset()
+                return await self.reset(dict(command))
         if cmd in ("run", "mission"):
             async with self.busy:
                 return await self.run(dict(command))
         if cmd == "status":
             return await self.status()
-        raise ValueError(f"Unknown command {cmd!r}. Use reset, run, mission or status.")
+        raise ValueError(f"Unknown command {cmd!r}. Use options, reset, run, mission or status.")
