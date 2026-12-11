@@ -207,6 +207,21 @@ def _grip_offset(sim, arm, samples: int = 6, obj: str = "battery") -> np.ndarray
     return np.median(offs, axis=0)
 
 
+def _spiral_search(sim, arm, center, radius=0.02, pitch=0.003, speed=0.03) -> bool:
+    """The camera estimate is a few mm off, so feel for the slot the way real robots insert pegs: small circles
+    growing outwards (and a little lower each turn) until the slot's magnet catches the battery."""
+    sim.set_state("REPAIRING", "Feeling for the slot")
+    r, a = 0.0, 0.0
+    while r < radius and sim.time < arm.deadline - 0.5:
+        a += speed * DT / max(r, 0.002)
+        r = pitch * a / (2 * np.pi)
+        p = center + [r * np.cos(a), r * np.sin(a), -0.002 * min(1.0, r / radius)]
+        arm.toward(p, vmax=0.08)
+        if sim.latch_battery():
+            return True
+    return False
+
+
 def replace_battery(sim, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> SkillResult:
     """jolt (m/s): kick the station as the arm reaches for the battery. 0 for no kick.
     grabbed: the arm already holds the battery (other policies grasp their own way), so skip the catch."""
@@ -243,7 +258,7 @@ def replace_battery(sim, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> Sk
         end = sim.time + 6
         while np.linalg.norm(arm.pos - hold - slot) > 0.004 and sim.time < end:
             arm.toward(slot + hold, vmax=0.1)
-        if not sim.latch_battery():
+        if not sim.latch_battery() and not _spiral_search(sim, arm, slot + hold):
             raise Fail("not_seated")
         if sim.guard:
             sim.guard.holding = None

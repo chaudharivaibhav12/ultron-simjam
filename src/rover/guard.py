@@ -23,6 +23,8 @@ SAFE_Z = 0.80      # carry height, above the floating parts
 EMPTY_S = 11.0     # with a free hand, rescue anything that would escape sooner than this
 HOLDING_S = 3.5    # with the battery in hand, only put it down for something this urgent
 RELEASE_M_S = 0.008  # a released object drifting faster than this was pushed: grab it again
+CONFIRM_N = 4        # camera speeds are noisy: only interrupt if the same part looks urgent this many checks in a row
+COOLDOWN_S = 4.0     # after a rescue, let the repair carry on this long before interrupting again
 
 
 class Preempt(Exception):
@@ -60,6 +62,8 @@ class Guard:
         self.rescuing = False
         self.committed = False              # closing in on an object: too late to stop without knocking it
         self._next = 0.0
+        self._streak: tuple[str | None, int] = (None, 0)
+        self._quiet_until = 0.0
         self.update()
 
     def note(self, what, obj):
@@ -95,7 +99,14 @@ class Guard:
         if not self.active or self.rescuing or self.committed:
             return
         obj = self.urgent(HOLDING_S if self.holding else EMPTY_S)
-        if obj and obj != self.target:
+        if not obj or obj == self.target:
+            self._streak = (None, 0)
+            return
+        n = self._streak[1] + 1 if self._streak[0] == obj else 1
+        self._streak = (obj, n)
+        lost_soon = self.tracks[obj]["exit_s"] < 1.5  # really about to go: no waiting
+        if lost_soon or (n >= CONFIRM_N and self.sim.time >= self._quiet_until):
+            self._streak = (None, 0)
             raise Preempt(obj)
 
     # ---------- actions ----------
@@ -171,6 +182,7 @@ class Guard:
             return False
         finally:
             self.rescuing = False
+            self._quiet_until = self.sim.time + COOLDOWN_S
             self.update()
 
     def repair_battery(self, jolt=0.0) -> SkillResult:
