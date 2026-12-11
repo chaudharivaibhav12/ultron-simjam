@@ -9,30 +9,47 @@ fails, because the antenna drifts out of reach.
 - Simulator: MuJoCo, our own scene, running inside this module (not `viam-labs:mujoco-sim`). It runs
   in a Viam cloud simulation or on any Linux (amd64) or Apple Silicon machine running viam-server.
 - Module: [`hackathons:gravity-swap`](https://app.viam.com/module/hackathons/gravity-swap), version 0.0.7
-- Arms: Franka Panda (default) and UR5e with a Robotiq 2F-85 gripper
+- Arms: UFactory xArm7 (best in space), Franka Panda (best on Earth), UR5e with a Robotiq 2F-85 gripper
+- Policies: MPC (sampling-based model predictive control, the default in our configs), scripted closed-loop control, open-loop baseline
 - Team: Vaibhav, Julia, Vedant
 - Video: TODO
 
 ## Run it on Viam (about 5 minutes)
 
+> **USE `ROVER_PERCEPTION=truth` (ALREADY SET IN BOTH CONFIGS BELOW). WITH `vision` THE SIMULATION RUNS AT
+> ABOUT A QUARTER OF REAL SPEED IN A VIAM CLOUD SIMULATION, AND THE `scene-cam` STREAM LOOKS LIKE SLOW MOTION.**
+
 You need a Viam account and nothing else.
 
 1. In the [Viam app](https://app.viam.com), create a machine.
-2. Open **CONFIGURE**, switch to the **JSON** view, and replace everything with
-   [`machine-configs/gravity-swap.json`](machine-configs/gravity-swap.json). Save.
+2. Open **CONFIGURE**, switch to the **JSON** view, and replace everything with **one** of these configs. Save.
+
+   | Config | World | Policy | Arm | Seed |
+   | --- | --- | --- | --- | --- |
+   | [`machine-configs/space-mpc.json`](machine-configs/space-mpc.json) (**recommended**) | space | MPC | xArm7 | 1 |
+   | [`machine-configs/earth-mpc.json`](machine-configs/earth-mpc.json) | Earth | MPC | Franka Panda | 1 |
+
 3. Start the machine: click **Start simulation** in the app to run it in Viam's cloud, or install
    viam-server on a Linux amd64 or Apple Silicon computer as the app shows.
 4. Open **LOGS** and wait for `Modules successfully added`. The first start downloads the module
    (one bundled file with MuJoCo and the robot models), which takes a minute or two.
 5. Open **CONTROL** and open `scene-cam`. You should see the workshop, the arm and the rover.
+6. In `simjam-test`'s DoCommand box, send `{"command": "run"}` or `{"command": "mission"}`.
 
-The config, in full:
+Each config uses the arm and seed that did best in our tests for that world.
+
+> **CHANGING THE ROBOT OR THE SEED IS SUPPORTED, BUT EXPECT LOWER PASS RATES.** In space with MPC, the xArm7
+> passed our hardest mission (`sabotage`, 8/8 stages); the Panda and UR5e failed some stages, mostly an antenna
+> drifting out of reach. On Earth every arm seats the battery. The full table is in
+> [`docs/RESULTS.md`](docs/RESULTS.md).
+
+The space config, in full (the Earth one differs only in `robot` and `physics`):
 
 ```json
 {
   "modules": [
     { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.7",
-      "env": { "ROVER_PERCEPTION": "vision" } }
+      "env": { "ROVER_PERCEPTION": "truth" } }
   ],
   "components": [
     { "name": "scene-cam", "api": "rdk:component:camera", "model": "hackathons:gravity-swap:scene-cam",
@@ -44,19 +61,24 @@ The config, in full:
   ],
   "services": [
     { "name": "simjam-test", "api": "rdk:service:generic", "model": "hackathons:gravity-swap:simjam-test",
-      "attributes": { "robot": "panda", "policy": "scripted", "physics": "space", "jolt": 0.015, "seed": 1 } }
+      "attributes": { "robot": "xarm7", "policy": "mpc", "physics": "space", "perception": "truth", "jolt": 0.015, "seed": 1 } }
   ]
 }
 ```
 
-- `ROVER_PERCEPTION=vision` (also the default) makes the planner and the rescue guard see the parts
-  only through the module's own RGB-D cameras ([`src/rover/perception/`](src/rover/perception/)):
-  detection, depth and a Kalman tracker, as a real robot would. `truth` reads the simulator's exact
-  positions instead, for debugging. PASS/FAIL is always judged from the simulator's exact positions.
-- The arm always knows its own joint positions, as a real arm does from its encoders. While grasping,
-  it aims at the parts' exact positions unless you add `"perception": "vision"` to `run` (experimental).
-- The three cameras are views of the simulator: `scene-cam` is the demo view, while `top-cam` and
-  `side-cam` are the ones the camera tracker uses.
+### Truth or cameras: what the two settings mean
+
+| Setting | `truth` (**RECOMMENDED**) | `vision` |
+| --- | --- | --- |
+| `ROVER_PERCEPTION` (module `env`) | the rescue guard and memory read exact part positions | they track parts from the module's own RGB-D cameras (detection, depth, Kalman tracker), as a real robot would |
+| `"perception"` (service attribute or command) | the arm reads exact part positions while grasping | the arm steers from the camera estimates only (experimental) |
+| Speed in a Viam cloud simulation | about real time | **about a quarter of real time** |
+
+PASS/FAIL is always judged from the simulator's exact positions, whatever these say. The arm always knows its
+own joint positions, as a real arm does from its encoders. The three cameras are views of the simulator:
+`scene-cam` is the demo view, while `top-cam` and `side-cam` are the ones the camera tracker uses.
+[`machine-configs/gravity-swap.json`](machine-configs/gravity-swap.json) is the camera version (`vision`,
+scripted policy, Panda) if you want to see it.
 
 ## Run the task
 
@@ -98,8 +120,10 @@ A real result from our machine:
 **PASS** means every requested part is seated in its slot and no part was lost. **FAIL** means either
 one isn't true, and `summary` says why (for example `lost the antenna`, or `not seated`).
 
-The motion is closed-loop feedback control with damped-least-squares inverse kinematics at 50 Hz, and
-grabs are made from above. It isn't MPC or a learned policy.
+With `"policy": "mpc"` (our configs) the arm catches the battery with model predictive control: every 40 ms it
+simulates 48 candidate motions 0.4 s ahead and runs the first step of the best. The other parts, and
+`"policy": "scripted"`, use closed-loop feedback control with damped-least-squares inverse kinematics at 50 Hz.
+Nothing is a learned policy.
 
 ### Change the run
 
