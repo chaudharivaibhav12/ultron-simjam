@@ -54,6 +54,6 @@ def ensure_scene():
 
 
 if __name__ == "__main__":
-    for p in ("franka_emika_panda/panda.xml", "universal_robots_ur5e/ur5e.xml", "robotiq_2f85/2f85.xml"):
+    for p in ("franka_emika_panda/panda.xml", "universal_robots_ur5e/ur5e.xml", "robotiq_2f85/2f85.xml", "ufactory_xarm7/xarm7.xml"):
         fetch_model(p)
     print("wrote", build())

@@ -1,0 +1,41 @@
+"""Every policy on every robot, Earth and space (space includes the default thruster jolt).
+
+    python -m pytest -q                 # whole matrix, about a minute
+    python -m pytest -q -k xarm7        # one robot
+    python -m pytest -q -k openloop     # one policy
+
+EXPECTED is the contract: a policy that should pass and fails is a bug, and so is a
+baseline that should fail and passes (it would mean the space case got too easy).
+"""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("MUJOCO_GL", "disable")  # no rendering needed
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from rover.robots import available  # noqa: E402
+from rover.runner import run_episode  # noqa: E402
+
+ROBOTS = available()
+PHYSICS = ["earth", "space"]
+# policy -> physics -> expected pass
+EXPECTED = {
+    "fake": {"earth": True, "space": True},
+    "scripted": {"earth": True, "space": True},
+    "openloop": {"earth": True, "space": False},
+}
+
+
+def test_robots_present():
+    assert {"panda", "ur5e", "xarm7"} <= set(ROBOTS)
+
+
+@pytest.mark.parametrize("physics", PHYSICS)
+@pytest.mark.parametrize("robot", ROBOTS)
+@pytest.mark.parametrize("policy", list(EXPECTED))
+def test_policy(policy, robot, physics):
+    r = run_episode(robot=robot, physics=physics, policy=policy, seed=1)
+    assert r["passed"] == EXPECTED[policy][physics], f"{r['summary']} {r['metrics']['failures']}"

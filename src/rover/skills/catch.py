@@ -191,13 +191,15 @@ def catch(sim, obj, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
         return SkillResult(False, str(e), sim.time - start, [obj])
 
 
-def replace_battery(sim, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
-    """jolt (m/s): kick the station as the arm reaches for the battery. 0 for no kick."""
+def replace_battery(sim, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> SkillResult:
+    """jolt (m/s): kick the station as the arm reaches for the battery. 0 for no kick.
+    grabbed: the arm already holds the battery (other policies grasp their own way), so skip the catch."""
     start = sim.time
     arm = arm or Arm(sim, time_limit)
-    got = catch(sim, "battery", jolt, arm=arm)
-    if not got.ok:
-        return got
+    if not grabbed:
+        got = catch(sim, "battery", jolt, arm=arm)
+        if not got.ok:
+            return got
     if sim.guard:
         sim.guard.holding = "battery"
     slot = sim.site_pos("slot_battery")
