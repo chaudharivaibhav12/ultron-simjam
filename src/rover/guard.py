@@ -23,6 +23,11 @@ SAFE_Z = 0.80      # carry height, above the floating parts
 EMPTY_S = 11.0     # with a free hand, rescue anything that would escape sooner than this
 HOLDING_S = 3.5    # with the battery in hand, only put it down for something this urgent
 RELEASE_M_S = 0.008  # a released object drifting faster than this was pushed: grab it again
+# Cameras can lose sight of a part behind the arm, and its estimated position then jumps, which
+# looks like motion. So speeds are measured from clear sightings only, over a window, and a
+# rescue starts only if the part stays urgent for several checks in a row.
+WINDOW_S = 0.6     # speed = distance moved over about this long, clear sightings only
+CONFIRM = 3        # checks in a row (0.1 s apart) an object must be urgent before a rescue
 
 
 class Preempt(Exception):
@@ -60,6 +65,8 @@ class Guard:
         self.rescuing = False
         self.committed = False              # closing in on an object: too late to stop without knocking it
         self._next = 0.0
+        self.seen: dict[str, list] = {}     # obj -> [(t, pos)] clear sightings in the last WINDOW_S
+        self.streak: dict[str, int] = {}    # obj -> checks in a row it was urgent
         self.update()
 
     def note(self, what, obj):
@@ -67,12 +74,17 @@ class Guard:
 
     # ---------- memory ----------
     def update(self):
+        now = self.sim.time
         for name, s in perception.perceive(self.sim).items():
             safe = name == self.holding or s.in_slot is not None
             z = "safe" if safe else zone(s.pos)
-            t = math.inf if safe else time_to_exit(s.pos, s.vel)
+            vel = self._speed(name, s, now)
+            t = math.inf if safe or vel is None else time_to_exit(s.pos, vel)
             before = self.tracks.get(name, {}).get("zone")
-            self.tracks[name] = {"pos": s.pos, "vel": s.vel, "last_seen": s.last_seen, "zone": z, "exit_s": t}
+            if t == math.inf and name in self.tracks and vel is None and not safe:
+                t = self.tracks[name]["exit_s"]   # not seen clearly: keep the last estimate
+            self.streak[name] = self.streak.get(name, 0) + 1 if t < 25.0 else 0  # 25 s: the longest horizon asked (watch)
+            self.tracks[name] = {"pos": s.pos, "vel": s.vel if vel is None else vel, "last_seen": s.last_seen, "zone": z, "exit_s": t}
             if z == "lost" and name not in self.lost:
                 self.lost.add(name)
                 self.note("lost", name)
@@ -80,10 +92,27 @@ class Guard:
                 self.note(f"entered {z} sphere", name)
         self.sim.hud["tracks"] = [(n, r["zone"] if n not in self.lost else "lost", r["exit_s"]) for n, r in self.tracks.items()]
 
-    def urgent(self, within: float) -> str | None:
-        """The object that will escape first, if that is sooner than `within` seconds."""
+    def _speed(self, name, s, now):
+        """Velocity from how far the part moved over the last WINDOW_S, using clear sightings only.
+        None if there aren't enough of them yet."""
+        hist = self.seen.setdefault(name, [])
+        t_seen = float(getattr(s, "last_seen", now))
+        if not hist or t_seen > hist[-1][0] + 1e-6:   # a new camera measurement (not a guess between frames)
+            hist.append((t_seen, np.asarray(s.pos, float)))
+        while hist and hist[0][0] < now - WINDOW_S:
+            hist.pop(0)
+        if len(hist) < 3 or hist[-1][0] - hist[0][0] < WINDOW_S / 2:
+            return None
+        # median of the speeds between every pair of sightings: one bad sighting can't fake motion
+        pairs = [(q - p) / (u - t) for i, (t, p) in enumerate(hist) for u, q in hist[i + 1:] if u - t > 0.05]
+        return np.median(pairs, axis=0) if pairs else None
+
+    def urgent(self, within: float, confirm: int = CONFIRM) -> str | None:
+        """The object that will escape first, if that is sooner than `within` seconds and it has
+        looked that way for `confirm` checks in a row."""
         c = [(r["exit_s"], n) for n, r in self.tracks.items()
-             if r["exit_s"] < within and n not in self.lost and self.tries.get(n, 0) < 4]
+             if r["exit_s"] < within and n not in self.lost and self.tries.get(n, 0) < 4
+             and (r["zone"] in ("outer", "lost") or self.streak.get(n, 0) >= confirm)]
         return min(c)[1] if c else None
 
     def tick(self):
@@ -107,7 +136,11 @@ class Guard:
                 arm.grip = 1.0 - (k + 1) / 60
                 arm.tick()
             arm.wait(0.1)
-            if np.linalg.norm(perception.perceive(self.sim)[obj].vel) < RELEASE_M_S or i == tries - 1:
+            self.seen[obj] = []   # judge its speed only from what is seen after letting go
+            arm.wait(WINDOW_S)
+            self.update()
+            v = self.tracks[obj]["vel"]
+            if np.linalg.norm(v) < RELEASE_M_S or i == tries - 1:
                 break
             ok, _ = catch._grab(arm, obj, 0.0)  # it got pushed: take hold again
             if not ok:
