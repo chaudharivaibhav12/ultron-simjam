@@ -1,57 +1,183 @@
-# TODO: your simulation's name
+# Gravity Swap
 
-<!-- Sim Jam entry. Replace every TODO. Judges score "can a developer who has
-     never seen this run it?" from this file alone. -->
+A robot arm repairs a mini-rover in a space-station workshop, with Earth in the window. Gravity can be
+set to Earth, Moon or space, and in space loose parts float. The test: a thruster jolt kicks the station,
+parts start drifting away, and the arm must still seat the rover's new battery **without losing any
+part**. A passing run seats the battery and loses nothing. Turn the rescue logic off and the same run
+fails, because the antenna drifts out of reach.
 
-TODO: two or three sentences. What is the scene, what does the robot do, and
-what does a passing run look like?
-
-- Simulator: TODO MuJoCo on a laptop | MuJoCo in the cloud | Isaac Sim in the cloud
-- Module: `hackathons:gravity-swap`
-- Team: TODO
+- Simulator: MuJoCo, our own scene, running inside this module (not `viam-labs:mujoco-sim`). It runs
+  in a Viam cloud simulation or on any Linux (amd64) or Apple Silicon machine running viam-server.
+- Module: [`hackathons:gravity-swap`](https://app.viam.com/module/hackathons/gravity-swap), version 0.0.5
+- Arms: Franka Panda (default) and UR5e with a Robotiq 2F-85 gripper
+- Team: Vaibhav, Julia, Vedant
 - Video: TODO
 
-## Run it
+## Run it on Viam (about 5 minutes)
 
-<!-- For a stranger with a Viam account and nothing else. -->
+You need a Viam account and nothing else.
 
-1. Create a machine in the Viam app.
-2. CONFIGURE tab, JSON view, paste [`machine-configs/mujoco.json`](machine-configs/mujoco.json) or [`machine-configs/isaac.json`](machine-configs/isaac.json), whichever simulator this entry uses. Save.
-3. TODO: start the simulator (laptop viam-server, or Start simulation in the app).
-4. TODO: what to wait for in LOGS, and how long the first start takes.
+1. In the [Viam app](https://app.viam.com), create a machine.
+2. Open **CONFIGURE**, switch to the **JSON** view, and replace everything with
+   [`machine-configs/gravity-swap.json`](machine-configs/gravity-swap.json). Save.
+3. Start the machine: click **Start simulation** in the app to run it in Viam's cloud, or install
+   viam-server on a Linux amd64 or Apple Silicon computer as the app shows.
+4. Open **LOGS** and wait for `Modules successfully added`. The first start downloads the module
+   (one bundled file with MuJoCo and the robot models), which takes a minute or two.
+5. Open **CONTROL** and open `scene-cam`. You should see the workshop, the arm and the rover.
+
+The config, in full:
+
+```json
+{
+  "modules": [
+    { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.5",
+      "env": { "ROVER_PERCEPTION": "truth" } }
+  ],
+  "components": [
+    { "name": "scene-cam", "api": "rdk:component:camera", "model": "hackathons:gravity-swap:scene-cam",
+      "attributes": { "camera": "overview_cam", "width": 1280, "height": 720 } },
+    { "name": "top-cam", "api": "rdk:component:camera", "model": "hackathons:gravity-swap:scene-cam",
+      "attributes": { "camera": "top_cam", "width": 640, "height": 480 } },
+    { "name": "side-cam", "api": "rdk:component:camera", "model": "hackathons:gravity-swap:scene-cam",
+      "attributes": { "camera": "side_cam", "width": 640, "height": 480 } }
+  ],
+  "services": [
+    { "name": "simjam-test", "api": "rdk:service:generic", "model": "hackathons:gravity-swap:simjam-test",
+      "attributes": { "robot": "panda", "policy": "scripted", "physics": "space", "jolt": 0.015, "seed": 1 } }
+  ]
+}
+```
+
+- `ROVER_PERCEPTION=truth` makes the arm read part positions from the simulator. Without it, the
+  module tracks parts from its own RGB-D cameras ([`src/rover/perception/`](src/rover/perception/)),
+  which is accurate at rest but runs at about half real time.
+- The three cameras are views of the simulator: `scene-cam` is the demo view, while `top-cam` and
+  `side-cam` are the ones the camera tracker uses.
 
 ## Run the task
 
-Send these to the `simjam-test` service (CONFIGURE tab, the service's DoCommand box):
+Send these to the `simjam-test` service (in CONTROL or CONFIGURE, the service's DoCommand box):
 
-| Command | Returns |
+| Command | What it does | Returns |
+| --- | --- | --- |
+| `{"command": "reset"}` | Puts the scene back to its start | `{"reset": true}` |
+| `{"command": "run"}` | Resets, then runs the repair once (about 30 s, at real speed, so you can watch `scene-cam`) | `{"passed": true or false, "summary": "...", "metrics": {...}}` |
+| `{"command": "status"}` | Nothing new | The last `run` result |
+
+A real result from our machine:
+
+```json
+{"passed": true,
+ "summary": "PASS scripted panda space: 1/1 parts seated, 0 lost",
+ "metrics": {"seated": 1, "total": 1, "lost": [], "rescues": 1, "retries": 0, "battery_error_mm": 0,
+             "sim_time_s": 30.4, "run_time_s": 31.56,
+             "events": [{"t": 5,    "obj": "antenna", "event": "entered middle sphere"},
+                        {"t": 8.1,  "obj": "battery", "event": "repair interrupted"},
+                        {"t": 8.1,  "obj": "antenna", "event": "rescue started"},
+                        {"t": 11,   "obj": "antenna", "event": "entered outer sphere"},
+                        {"t": 17.9, "obj": "antenna", "event": "rescued"}]}}
+```
+
+### What `run` does and how it decides
+
+1. Resets the scene (seeded, so the same settings give the same run) and sets gravity.
+2. The arm reaches for the new battery. In space, just as the gripper gets there, the thruster jolt
+   fires and sends the battery and one other loose part drifting outwards.
+3. The arm catches the battery and seats it in the rover. Meanwhile the **guard**
+   ([`src/rover/guard.py`](src/rover/guard.py)) watches three spheres around the work area:
+   - **inner**: the work area, where parts are safe;
+   - **middle**: a part here might drift away, so it is remembered and watched;
+   - **outer**: a part here is about to be lost, so the arm stops the repair, grabs the part, puts it
+     back in the inner sphere with a slow, gentle release, and then goes back to the repair.
+4. In space, the run lasts at least 30 s of simulated time, so a drifting part has time to escape.
+
+**PASS** means every requested part is seated in its slot and no part was lost. **FAIL** means either
+one isn't true, and `summary` says why (for example `lost the antenna`, or `not seated`).
+
+The motion is closed-loop feedback control with damped-least-squares inverse kinematics at 50 Hz, and
+grabs are made from above. It isn't MPC or a learned policy.
+
+### Change the run
+
+Any setting can go in the `run` command, for that run only, or in the service's attributes, for every run:
+
+| Add to `run` | Effect |
 | --- | --- |
-| `{"command": "reset"}` | `{"reset": true}` |
-| `{"command": "run"}` | `{"passed": true or false, "summary": "...", "metrics": {...}}` |
-| `{"command": "status"}` | The last `run` result |
+| `"rescue": false` | The guard lets parts go. With the default settings this **fails**: the antenna is lost. |
+| `"physics": "earth"` or `"moon"` | Normal or Moon gravity, no jolt |
+| `"robot": "ur5e"` | UR5e with a Robotiq gripper instead of the Panda |
+| `"seed": 2` | A different start, the same for everyone who uses that seed |
+| `"jolt": 0.05` | A stronger kick, in m/s (0 to 2; 0 means none) |
+| `"realtime": false` | Runs as fast as the computer can instead of at watchable speed |
+| `"grid": true` | Runs every robot (Panda, UR5e) in Earth and space, one row each; add `"realtime": false` |
 
-TODO: what `run` does and how it decides pass or fail. The task itself is `run_task` in [`src/models/simjam_test.py`](src/models/simjam_test.py).
+How reliable it is, in our checks with `ROVER_PERCEPTION=truth`:
+
+| Setting | Result |
+| --- | --- |
+| Panda and UR5e, space, rescue on | 30/30 seeds pass |
+| Panda and UR5e, space, rescue off | 0/30 pass |
+| Earth and Moon | 3/3 pass |
+
+## Run it on your own computer (no Viam needed)
+
+On Linux or macOS with Python 3.10 or later (on Windows, use WSL):
+
+```sh
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+export PYTHONPATH=src ROVER_PERCEPTION=truth
+python demo.py --list                                   # robots, policies and physics on offer
+python demo.py --robot panda --physics space            # the Viam run: PASS
+python demo.py --robot panda --physics space --no-rescue  # rescue off: FAIL, the antenna is lost
+python demo.py --robots panda,ur5e --physics earth,moon,space   # one PASS/FAIL row per robot and world
+python demo.py --seeds 5 --video run.mp4                # several seeds, saved as a video
+```
+
+- The first run downloads the robot models from MuJoCo Menagerie (about 1 minute).
+- On a Linux computer with no screen (a server or WSL), set `export MUJOCO_GL=egl` first.
+- `demo.py` prints one `PASS` or `FAIL` line per run, with the same summary the Viam service returns.
 
 ## What can go wrong
 
-TODO
+| You see | Why, and what to do |
+| --- | --- |
+| `scene-cam` is black in CONTROL | The module is still starting or has restarted. Check LOGS for `Modules successfully added`, then reopen the camera. |
+| `unknown resource type ... hackathons:gravity-swap:scene-cam not registered` in LOGS | The module didn't start. Version 0.0.4 crashes on start (`config.yaml` missing from the bundle): use 0.0.5. |
+| `run` seems to hang | A run takes about 30 s at real speed, and only one runs at a time, so a second `run` waits for the first. Add `"realtime": false` to go faster. |
+| `run` returns FAIL with `lost the antenna` | Expected with `"rescue": false`. With rescue on, try `"seed": 1` to get our reference run. |
+| The arm moves slowly | `ROVER_PERCEPTION=truth` is missing from the module's `env`, so it is tracking from cameras at about half real time. |
+| A cloud simulation stopped by itself | Idle cloud simulations shut down after a while. Start it again from the machine's page. |
+
+## How it's built
+
+| Where | What |
+| --- | --- |
+| [`src/models/simjam_test.py`](src/models/simjam_test.py) | The `simjam-test` service: `reset`, `run`, `status` |
+| [`src/models/scene_cam.py`](src/models/scene_cam.py) | Camera components that render the simulator's cameras |
+| [`src/rover/runner.py`](src/rover/runner.py) | One run: reset, jolt, repair, decide PASS or FAIL |
+| [`src/rover/guard.py`](src/rover/guard.py) | The three-sphere rescue logic |
+| [`src/rover/sim/`](src/rover/sim/) | The MuJoCo scene, gravity, drift and jolt |
+| [`src/rover/robots/`](src/rover/robots/) | One YAML file per arm; adding an arm needs no code |
+| [`src/rover/perception/`](src/rover/perception/), [`src/rover/memory/`](src/rover/memory/) | Multi-camera RGB-D tracking with a Kalman filter, and the memory of where each part is |
+| [`demo.py`](demo.py) | Runs it locally, prints PASS or FAIL, saves video |
 
 ## Assets
 
-<!-- Meshes, USD files, textures: source and license for each. Large files
-     stay out of Git; link them. -->
-
-TODO
+| File | Source | License |
+| --- | --- | --- |
+| `assets/franka_emika_panda/`, `assets/universal_robots_ur5e/`, `assets/robotiq_2f85/` (downloaded at build) | [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) | See each folder's LICENSE |
+| `assets/textures/earth_*` | three.js examples, made from NASA imagery | MIT (three.js repository) |
+| `assets/rover_bench.xml` and the rest of the scene | Generated by `src/rover/sim/scene.py` | Apache-2.0 |
 
 ## Develop
 
 | Do | Command, from this directory |
 | --- | --- |
-| Rename the module (once, first) | `python3 scripts/rename.py <your-module>` |
-| Register the module (once) | `viam module create --name <your-module> --public-namespace hackathons`, then `viam module update` |
-| Publish a version | `viam module build start --version 0.0.1 --from-source --wait` |
+| Build locally | `./setup.sh && ./build.sh` (makes `dist/main` and `dist/archive.tar.gz`) |
+| Publish a version (push to GitHub first: Viam builds from there) | `viam module build start --version 0.0.6 --ref <full commit sha>`, then check `viam module build list` |
 | Hot reload onto one machine | `viam module reload --part-id <part id>` |
-| Build locally | `./setup.sh && ./build.sh` |
 
 ## License
 

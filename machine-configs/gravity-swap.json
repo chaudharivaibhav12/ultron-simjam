@@ -1,6 +1,7 @@
 {
   "modules": [
-    { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "latest" }
+    { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.5",
+      "env": { "ROVER_PERCEPTION": "truth" } }
   ],
   "components": [
     { "name": "scene-cam", "api": "rdk:component:camera", "model": "hackathons:gravity-swap:scene-cam",
@@ -12,7 +13,6 @@
   ],
   "services": [
     { "name": "simjam-test", "api": "rdk:service:generic", "model": "hackathons:gravity-swap:simjam-test",
-      "attributes": { "robot": "panda", "policy": "scripted", "physics": "space", "jolt": 0.015, "seed": 1,
-                      "grid_robots": ["panda", "ur5e"], "grid_physics": ["earth", "space"] } }
+      "attributes": { "robot": "panda", "policy": "scripted", "physics": "space", "jolt": 0.015, "seed": 1 } }
   ]
 }
