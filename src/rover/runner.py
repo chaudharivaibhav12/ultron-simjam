@@ -5,6 +5,7 @@ import time
 
 from rover import skills as skill_registry
 from rover.brain.loop import run_command
+from rover.guard import Guard
 from rover.memory import Memory
 from rover.sim.env import LOOSE, SIM
 from rover.sim.space_physics import JOLT_M_S
@@ -17,8 +18,11 @@ DEFAULTS = {
     "parts": ["battery"],  # any of battery, antenna, sensor_cube, spare_wheel
     "seed": 1,
     "memory": True,
+    "rescue": True,  # space only: rescue objects about to drift out of reach
     "command": "Replace the rover's battery",
 }
+
+WATCH_S = 30.0  # a space run lasts at least this long, so drifting objects have time to escape
 
 
 def run_episode(**overrides) -> dict:
@@ -33,20 +37,29 @@ def run_episode(**overrides) -> dict:
     SIM.reset(seed=int(c["seed"]), physics=c["physics"], robot=c["robot"])
     SIM.hud["task"] = c["command"]
     SIM.step(None, n=200)
+    guard = SIM.guard = Guard(SIM, bool(c["rescue"])) if c["physics"] == "space" else None
+    began = SIM.time
     out = run_command(c["command"], SIM, skill_registry.get(c["policy"]), Memory(bool(c["memory"])), parts, jolt)
     n, total = len(out["seated"]), len(parts)
-    passed = n == total
+    if guard:
+        if n == total:
+            SIM.set_state("REPAIRED", "Watching for drifting parts")
+        guard.watch(max(3.0, WATCH_S - (SIM.time - began)))
+        out["lost"] = sorted(guard.lost)
+    lost = out.get("lost", [])
+    passed = n == total and not lost
     if passed:
         SIM.set_state("REPAIRED", "Rover repaired")
     else:
-        why = out["failures"][-1]["reason"] if out["failures"] else "not seated"
+        why = f"lost the {', '.join(lost)}" if lost else out["failures"][-1]["reason"] if out["failures"] else "not seated"
         SIM.set_state("FAILED", f"Failed: {why.replace('_', ' ')}")
     tag = f"{c['policy']} {c['robot']} {c['physics']}"
     return {
         "passed": passed,
-        "summary": f"{'PASS' if passed else 'FAIL'} {tag}: {n}/{total} parts seated",
-        "metrics": {"seated": n, "total": total, "battery_error_mm": round(SIM.slot_error()[0] * 1000, 1), "retries": out["retries"], "sim_time_s": round(SIM.time, 1),
-                    "wall_s": round(time.monotonic() - t0, 1), "failures": out["failures"][:5]},
+        "summary": f"{'PASS' if passed else 'FAIL'} {tag}: {n}/{total} parts seated" + (f", {len(lost)} lost" if guard else ""),
+        "metrics": {"seated": n, "total": total, "battery_error_mm": round(SIM.slot_error()[0] * 1000, 1), "retries": out["retries"], "lost": lost, "rescues": guard.rescues if guard else 0, "sim_time_s": round(SIM.time, 1),
+                    "wall_s": round(time.monotonic() - t0, 1), "failures": out["failures"][:5],
+                    "events": guard.events[:20] if guard else []},
         "config": c,
     }
 

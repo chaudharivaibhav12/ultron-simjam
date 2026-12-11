@@ -65,7 +65,8 @@ class Sim:
             self.physics = physics
             self.effects = space_physics.set_world(self.model, self.data, physics, effects)
             self.loose_body_ids = [self.model.body(n).id for n in scene.LOOSE]
-            self.jolt_until, self.jolt_dv = -1.0, np.zeros(3)
+            self.jolt_until, self.jolt_dv = -1.0, {}
+            self.guard = None
             self._wall = None
             self._arm_qadr = [self.model.joint(j).qposadr[0] for j in self.robot.arm_joints]
             self._arm_act = [self.model.actuator(a).id for a in self.robot.arm_actuators]
@@ -110,17 +111,21 @@ class Sim:
                 time.sleep(max(0.0, self._wall - now))
 
     def jolt(self, speed: float = space_physics.JOLT_M_S):
-        """Thruster kick. speed: how fast loose objects end up moving, m/s."""
+        """Thruster kick: sends the battery and one other part drifting outwards at this speed, m/s."""
         with self.lock:
-            d = np.array([self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), self.rng.uniform(0.2, 0.8)])
-            self.jolt_dv = speed * d / np.linalg.norm(d)
+            other = LOOSE[self.rng.integers(1, len(LOOSE))]
+            for name in ("battery", other):
+                out = self.data.body(name).xpos - np.array([0.08, 0.02, 0.60])  # centre of the spheres
+                d = out / np.linalg.norm(out) + 0.5 * self.rng.uniform(-1, 1, 3)
+                self.jolt_dv[self.model.body(name).id] = speed * d / np.linalg.norm(d)
             self.jolt_until = self.data.time + space_physics.JOLT_S
 
     # ---------- battery slot and mission display ----------
     def slot_error(self):
         """The battery's distance (m) and rotation (deg) from its seat in the rover."""
         b = self.data.body("battery")
-        deg = np.degrees(2 * np.arccos(np.clip(abs(b.xquat[0]), 0, 1)))
+        fit = max(abs(b.xquat[0]), abs(b.xquat[3]))  # it fits either way round
+        deg = np.degrees(2 * np.arccos(np.clip(fit, 0, 1)))
         return float(np.linalg.norm(b.xpos - self.site_pos("slot_battery"))), float(deg)
 
     def latch_battery(self) -> bool:
@@ -128,7 +133,10 @@ class Sim:
         dist, deg = self.slot_error()
         ok = dist < LATCH_M and deg < LATCH_DEG
         if ok:
-            self.data.eq_active[self.model.equality("eq_battery").id] = 1
+            eq = self.model.equality("eq_battery").id
+            q = self.data.body("battery").xquat
+            self.model.eq_data[eq, 6:10] = (1, 0, 0, 0) if abs(q[0]) > abs(q[3]) else (0, 0, 0, 1)
+            self.data.eq_active[eq] = 1
         return ok
 
     def set_state(self, state: str | None = None, step: str | None = None):
@@ -185,8 +193,19 @@ class Sim:
             name = "robot/wrist_cam" if camera == "wrist_cam" else camera
             cam = name if _has_camera(self.model, name) else -1
             self._renderer.update_scene(self.data, camera=cam)
+            if camera == "overview_cam" and self.hud.get("tracks"):
+                self._draw_spheres(self._renderer.scene)
             img = self._renderer.render()
             return hud.draw(img, self) if camera == "overview_cam" else img
+
+    def _draw_spheres(self, sc):
+        from rover.guard import CENTER, R_INNER, R_MIDDLE, R_OUTER
+        for r, rgba in ((R_INNER, (0.2, 1, 0.5, 0.10)), (R_MIDDLE, (1, 0.75, 0.2, 0.07)), (R_OUTER, (1, 0.25, 0.2, 0.07))):
+            if sc.ngeom < sc.maxgeom:
+                g = sc.geoms[sc.ngeom]
+                mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_SPHERE, np.full(3, r), CENTER, np.eye(3).ravel(), np.array(rgba, np.float32))
+                g.category = mujoco.mjtCatBit.mjCAT_DECOR
+                sc.ngeom += 1
 
     def depth(self, camera: str, width: int = 320, height: int = 240) -> np.ndarray:
         """HxW depth image: metres from the camera, measured straight out along its view."""

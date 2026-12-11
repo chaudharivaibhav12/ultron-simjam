@@ -12,7 +12,7 @@ ABOVE = 0.10   # m above the grasp / place point
 
 def pick_place(sim, world, obj: str, target: str = "", jolt: float = 0.0, **_):
     if obj == "battery":  # catches it if it drifts, seats it exactly
-        return catch.replace_battery(sim, jolt)
+        return sim.guard.repair_battery(jolt) if sim.guard else catch.replace_battery(sim, jolt)
     if jolt:
         sim.jolt(jolt)
     t0 = time.monotonic()

@@ -12,13 +12,13 @@ from rover.paths import ASSETS
 
 TEX = ASSETS / "textures"
 BENCH_TOP = 0.40
-ROBOT_BASE = (-0.40, 0.0, BENCH_TOP)
+ROBOT_BASE = (-0.32, 0.0, BENCH_TOP)
 ROVER = (0.14, -0.10, BENCH_TOP)
 SLOT_LOCAL = (0.04, 0.0, 0.1385)  # seated battery's centre in the rover's frame
 SLOT = tuple(round(a + b, 4) for a, b in zip(ROVER, SLOT_LOCAL))
 PARTS = ("battery", "antenna", "sensor_cube", "spare_wheel")
 TOOLS = ("wrench", "screwdriver")
-LOOSE = PARTS + TOOLS
+LOOSE = PARTS + TOOLS  # the tools are decoration: they float, but nothing kicks or tracks them
 EARTH_R, EARTH_POS = 4.3, (5.9, 15.0, -1.5)
 EARTH_TILT, EARTH_SPIN = -28, 60  # degrees
 
@@ -34,10 +34,10 @@ START = {
         "screwdriver": ((-0.12, -0.30, 0.416), LAY_X),
     },
     "space": {
-        "battery": ((0.10, 0.22, 0.62), (1, 0, 0, 0)),
-        "antenna": ((0.30, 0.36, 0.70), (0.85, 0.35, 0.3, 0.25)),
-        "sensor_cube": ((-0.10, 0.36, 0.66), (0.9, 0.2, 0.3, 0.25)),
-        "spare_wheel": ((0.46, 0.22, 0.60), (0.8, 0.5, 0.2, 0.25)),
+        "battery": ((0.06, 0.17, 0.62), (1, 0, 0, 0)),
+        "antenna": ((0.27, 0.03, 0.62), (0.85, 0.35, 0.3, 0.25)),
+        "sensor_cube": ((0.20, 0.17, 0.60), (0.97, 0, 0, 0.22)),
+        "spare_wheel": ((0.02, -0.13, 0.62), (0.8, 0.5, 0.2, 0.25)),
         "wrench": ((0.62, 0.55, 1.12), (0.75, 0.3, 0.5, 0.3)),
         "screwdriver": ((-0.55, 0.62, 1.28), (0.9, 0.4, 0.1, 0.1)),
     },
@@ -181,7 +181,7 @@ def loose(name, geoms):
 
 
 def build_xml():
-    G = 'friction="1.5 0.05 0.001" condim="4"'
+    G = 'friction="1.5 0.05 0.001" condim="4" priority="1" solref="0.004 1" solimp="0.95 0.99 0.001"'  # hard parts, so grippers hold rather than squash them
     w = room() + rover()
     w += f'<site name="robot_base" pos="{ROBOT_BASE[0]} {ROBOT_BASE[1]} {ROBOT_BASE[2]}" size="0.004" rgba="0 0 0 0"/>\n'
     w += box((0, 0, BENCH_TOP-.025), (.5, .4, .025), "bench")
@@ -191,7 +191,7 @@ def build_xml():
     w += box((0, -.402, BENCH_TOP-.025), (.48, .003, .006), "cyan", True)
     w += f'<body name="tool_tray" pos="0.14 0.27 {BENCH_TOP}">' + box((0, 0, .01), (.25, .10, .01), "dark") + box((0, -.101, .012), (.25, .003, .012), "rail", True) + '<site name="tray" pos="0 0 0.02" size="0.004" rgba="0 0 0 0"/></body>\n'
     w += loose("battery", box((0, 0, 0), (.0175, .03, .0125), "green", False, f'mass="0.12" {G}') + box((0, -.02, 0), (.0178, .006, .0128), "dark", True, 'mass="0"') + box((0, .02, 0), (.0178, .006, .0128), "dark", True, 'mass="0"'))
-    w += loose("antenna", f'<geom type="cylinder" size="0.004 0.04" material="metal" mass="0.02" {G}/><geom type="sphere" size="0.008" pos="0 0 0.04" material="red" {VIS} mass="0"/>')
+    w += loose("antenna", f'<geom type="cylinder" size="0.004 0.04" material="metal" mass="0.05" {G}/><geom type="sphere" size="0.008" pos="0 0 0.04" material="red" {VIS} mass="0"/>')
     w += loose("sensor_cube", box((0, 0, 0), (.015, .015, .015), "blue", False, f'mass="0.05" {G}') + f'<geom type="cylinder" pos="0 0 0.016" size="0.009 0.002" material="cyan" {VIS} mass="0"/>')
     w += loose("spare_wheel", f'<geom type="cylinder" size="0.025 0.01" material="dark" mass="0.08" {G}/><geom type="cylinder" size="0.012 0.011" material="metal" {VIS} mass="0"/>')
     w += loose("wrench", box((0, 0, 0), (.011, .075, .007), "metal", False, f'mass="0.1" {G}') + box((0, -.03, 0), (.0125, .045, .0085), "blue", True, 'mass="0"') + box((.015, .088, 0), (.008, .018, .007), "metal", True, 'mass="0"') + box((-.015, .088, 0), (.008, .018, .007), "metal", True, 'mass="0"'))

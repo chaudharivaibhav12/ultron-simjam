@@ -1,0 +1,215 @@
+"""Three spheres: remember every floating object, and rescue the ones about to leave the arm's reach.
+
+    inner   the work area around the rover
+    middle  might drift away: remember it and keep watching
+    outer   about to be lost: stop, grab it, and put it back in the inner sphere
+
+Positions and speeds come from perception.perceive(), so camera tracking can replace
+the simulator's true poses without any change here. Only used in zero gravity.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from rover import perception
+from rover.skills import SkillResult, catch
+
+CENTER = np.array([0.08, 0.02, 0.60])
+R_INNER, R_MIDDLE, R_OUTER = 0.22, 0.29, 0.36  # m; all of it within reach of both arms
+STILL = 0.002      # m/s; slower than this counts as not moving
+SAFE_Z = 0.80      # carry height, above the floating parts
+EMPTY_S = 11.0     # with a free hand, rescue anything that would escape sooner than this
+HOLDING_S = 3.5    # with the battery in hand, only put it down for something this urgent
+RELEASE_M_S = 0.008  # a released object drifting faster than this was pushed: grab it again
+
+
+class Preempt(Exception):
+    def __init__(self, obj):
+        super().__init__(obj)
+        self.obj = obj
+
+
+def zone(pos) -> str:
+    d = np.linalg.norm(np.asarray(pos) - CENTER)
+    return "inner" if d < R_INNER else "middle" if d < R_MIDDLE else "outer" if d < R_OUTER else "lost"
+
+
+def time_to_exit(pos, vel) -> float:
+    """Seconds until an object moving in a straight line leaves the outer sphere."""
+    p, v = np.asarray(pos) - CENTER, np.asarray(vel)
+    a, b, c = v @ v, p @ v, p @ p - R_OUTER ** 2
+    if c >= 0:
+        return 0.0
+    if a < STILL ** 2:
+        return math.inf
+    return (-b + math.sqrt(b * b - a * c)) / a
+
+
+class Guard:
+    def __init__(self, sim, active: bool = True):
+        self.sim, self.active = sim, active
+        self.tracks: dict[str, dict] = {}   # the memory: one record per object
+        self.events: list[dict] = []        # what happened, in order
+        self.lost: set[str] = set()
+        self.tries: dict[str, int] = {}
+        self.rescues = 0
+        self.holding: str | None = None     # object in the gripper
+        self.target: str | None = None      # object the arm is going for
+        self.rescuing = False
+        self.committed = False              # closing in on an object: too late to stop without knocking it
+        self._next = 0.0
+        self.update()
+
+    def note(self, what, obj):
+        self.events.append({"t": round(self.sim.time, 1), "event": what, "obj": obj})
+
+    # ---------- memory ----------
+    def update(self):
+        for name, s in perception.perceive(self.sim).items():
+            safe = name == self.holding or s.in_slot is not None
+            z = "safe" if safe else zone(s.pos)
+            t = math.inf if safe else time_to_exit(s.pos, s.vel)
+            before = self.tracks.get(name, {}).get("zone")
+            self.tracks[name] = {"pos": s.pos, "vel": s.vel, "last_seen": s.last_seen, "zone": z, "exit_s": t}
+            if z == "lost" and name not in self.lost:
+                self.lost.add(name)
+                self.note("lost", name)
+            elif before and z != before and z in ("middle", "outer"):
+                self.note(f"entered {z} sphere", name)
+        self.sim.hud["tracks"] = [(n, r["zone"] if n not in self.lost else "lost", r["exit_s"]) for n, r in self.tracks.items()]
+
+    def urgent(self, within: float) -> str | None:
+        """The object that will escape first, if that is sooner than `within` seconds."""
+        c = [(r["exit_s"], n) for n, r in self.tracks.items()
+             if r["exit_s"] < within and n not in self.lost and self.tries.get(n, 0) < 4]
+        return min(c)[1] if c else None
+
+    def tick(self):
+        """Called on every control step. May interrupt the arm."""
+        if self.sim.time < self._next:
+            return
+        self._next = self.sim.time + 0.1
+        self.update()
+        if not self.active or self.rescuing or self.committed:
+            return
+        obj = self.urgent(HOLDING_S if self.holding else EMPTY_S)
+        if obj and obj != self.target:
+            raise Preempt(obj)
+
+    # ---------- actions ----------
+    def release(self, arm, obj, tries=2):
+        """Let go without pushing: stop, open slowly, and leave straight up."""
+        for i in range(tries):
+            arm.wait(0.3)
+            for k in range(60):
+                arm.grip = 1.0 - (k + 1) / 60
+                arm.tick()
+            arm.wait(0.1)
+            if np.linalg.norm(perception.perceive(self.sim)[obj].vel) < RELEASE_M_S or i == tries - 1:
+                break
+            ok, _ = catch._grab(arm, obj, 0.0)  # it got pushed: take hold again
+            if not ok:
+                break
+        self.holding = None
+        up = arm.pos + [0, 0, 0.14]
+        arm.go(up, tol=0.02, vmax=0.2)
+
+    def rise(self, arm):
+        p = arm.pos
+        if p[2] < SAFE_Z - 0.02:
+            arm.go([p[0], p[1], SAFE_Z], tol=0.03, vmax=0.3)
+
+    def parking_spot(self, obj):
+        """The roomiest place in the inner sphere, clear of other objects and of the rover's slot."""
+        avoid = [r["pos"][:2] for n, r in self.tracks.items() if n != obj and r["zone"] not in ("lost",)]
+        avoid.append(self.sim.site_pos("slot_battery")[:2])
+        best, room = CENTER, -1.0
+        for x in np.arange(0.0, 0.25, 0.03):
+            for y in np.arange(-0.14, 0.20, 0.03):
+                p = np.array([x, y, 0.64])
+                if np.linalg.norm(p - CENTER) > 0.18:
+                    continue
+                d = min(np.linalg.norm(p[:2] - q) for q in avoid)
+                if d > room:
+                    best, room = p, d
+        return best
+
+    def rescue(self, arm, obj) -> bool:
+        """Put down whatever is in hand, fetch obj, and leave it at rest in the inner sphere."""
+        self.rescuing = True
+        self.tries[obj] = self.tries.get(obj, 0) + 1
+        name = obj.replace("_", " ")
+        try:
+            if self.holding:
+                self.sim.set_state("REPAIRING", f"Parking the {self.holding} to save the {name}")
+                self.note("parked", self.holding)
+                self.release(arm, self.holding, tries=1)
+            self.sim.set_state("REPAIRING", f"RESCUE! The {name} is drifting away")
+            self.note("rescue started", obj)
+            arm.grip = 0.0
+            self.rise(arm)
+            ok, _ = catch._grab(arm, obj, 0.0)
+            if not ok:
+                raise catch.Fail("lost_grip")
+            self.holding = obj
+            self.sim.set_state("REPAIRING", f"Bringing the {name} back")
+            arm.wait(0.2)
+            self.rise(arm)
+            spot = self.parking_spot(obj)
+            arm.go([spot[0], spot[1], SAFE_Z], tol=0.03, vmax=0.3)
+            arm.go(spot, tol=0.01, vmax=0.3)
+            self.release(arm, obj)
+            self.rescues += 1
+            self.note("rescued", obj)
+            return True
+        except catch.Fail as e:
+            self.note(f"rescue failed: {e}", obj)
+            self.holding = None
+            arm.grip = 0.0
+            return False
+        finally:
+            self.rescuing = False
+            self.update()
+
+    def repair_battery(self, jolt=0.0) -> SkillResult:
+        """Fit the battery, stopping to rescue anything that is about to escape, then carry on."""
+        sim, start = self.sim, self.sim.time
+        while True:
+            arm = catch.Arm(sim, start + 120)
+            self.target = "battery"
+            try:
+                try:
+                    kick = jolt if sim.jolt_until < 0 else 0.0
+                    r = catch.replace_battery(sim, kick, arm=arm)
+                    return SkillResult(r.ok, r.reason, sim.time - start, r.touched)
+                except Preempt as e:
+                    self.note("repair interrupted", "battery")
+                    self.target = None
+                    self.rescue(arm, e.obj)
+                    self.note("repair resumed", "battery")
+            except catch.Fail as e:
+                return SkillResult(False, str(e), sim.time - start, ["battery"])
+            finally:
+                self.target = self.holding = None
+                self.committed = False
+
+    def watch(self, seconds: float, limit: float = 45.0):
+        """Keep objects in reach for at least this long, and until none is about to escape."""
+        sim = self.sim
+        start = sim.time
+        arm = catch.Arm(sim, 1e9)
+        self.rescuing = True  # this loop decides by itself; don't interrupt it
+        while sim.time < start + seconds or (self.active and sim.time < start + limit and self.urgent(25.0)):
+            obj = self.urgent(25.0) if self.active else None
+            if obj:
+                try:
+                    self.rescue(arm, obj)
+                except catch.Fail:
+                    pass
+                self.rescuing = True
+                sim.set_state("REPAIRED", "Watching for drifting parts")
+            else:
+                arm.tick()
+        self.rescuing = False

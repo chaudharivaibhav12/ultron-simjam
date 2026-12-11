@@ -70,6 +70,9 @@ def attach(scene: mujoco.MjSpec, robot: RobotSpec) -> None:
         act.gainprm[0] *= k
         act.biasprm[1] *= k
         act.biasprm[2] *= k ** 0.5
+        squeeze = float(c.get("gripper_squeeze_n", 0))  # constant closing force, so thin parts are held too
+        act.biasprm[0] -= squeeze
+        act.gainprm[0] += squeeze / float(c["gripper_open"])  # still opens fully
     if c.get("gripper", "built_in") != "built_in":
         grip = _load(c["gripper"])
         mount = arm.site(c["gripper_mount_site"])

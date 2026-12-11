@@ -39,6 +39,7 @@ class Arm:
         self._fk(self.home)
         R = self.scratch.site_xmat[self.tcp].reshape(3, 3)
         self.rot = max((GRIP, GRIP @ FLIP), key=lambda g: np.trace(g.T @ R))  # whichever is nearer home
+        self.home_rot = self.rot
 
     @property
     def pos(self):
@@ -84,6 +85,8 @@ class Arm:
         if self.sim.time > self.deadline:
             raise Fail("timeout")
         self.sim.step(Action(arm_q=self.q, gripper=self.grip), n=10)
+        if self.sim.guard:
+            self.sim.guard.tick()  # may interrupt, to rescue something
 
     def go(self, target, tol=0.006, vmax=0.25, limit=8.0):
         end = self.sim.time + limit
@@ -110,13 +113,28 @@ def held(sim, obj) -> bool:
     return len(fingers) >= 2 and np.linalg.norm(sim.true_pose(obj)[0] - sim.tcp_pose()[0]) < 0.04
 
 
+def _turn(arm, obj):
+    """Turn the gripper so its fingers close across the part's narrow side."""
+    R = arm.sim.data.body(obj).xmat.reshape(3, 3)
+    # the direction the fingers close along: the battery's 35 mm side, across the antenna, through the wheel
+    close = {"battery": R[:, 0], "antenna": np.cross(R[:, 2], [0, 0, 1]), "spare_wheel": R[:, 2]}.get(obj, R[:, 0])[:2]
+    if np.linalg.norm(close) < 0.3:
+        return
+    cx, cy = close / np.linalg.norm(close)
+    g = np.array([[-cy, cx, 0], [cx, cy, 0], [0, 0, -1]], float)
+    now = arm.rot
+    arm.rot = max((g, g @ FLIP), key=lambda r: np.trace(r.T @ now))
+
+
 def _grab(arm, obj, jolt) -> tuple[bool, bool]:
     """Match the part's motion from above, close in, and grip. Returns (held, it was drifting)."""
     sim = arm.sim
+    arm.rot = arm.home_rot
+    _turn(arm, obj)
     offset, steady, jolt_at, drifting = 0.11, 0, None, False
     base = sim.site_pos("robot_base")
     arm.grip = 0.0
-    end = sim.time + 20
+    end = sim.time + 12
     while True:
         p, _, vel = sim.true_pose(obj)
         drifting = drifting or np.linalg.norm(vel) > 0.01
@@ -130,13 +148,15 @@ def _grab(arm, obj, jolt) -> tuple[bool, bool]:
         if jolt_at is not None and not settling:
             sim.set_state("REPAIRING", f"Catching the {obj.replace('_', ' ')} mid-air")
         steady = steady + 1 if err < 0.012 and not settling else 0
-        if offset > 0 and (steady > 8 or (offset < 0.11 and err < 0.025)):
-            offset = max(0.0, offset - 0.10 * DT)
+        if offset > 0 and (steady > 5 or (offset < 0.11 and err < 0.025)):
+            offset = max(0.0, offset - 0.16 * DT)
+            if sim.guard:
+                sim.guard.committed = True
         elif offset == 0 and err < 0.006:
             break
         if sim.time > end or np.linalg.norm(p - base) > 1.0:
             raise Fail("out_of_reach")
-        arm.toward(goal, vmax=0.35, feed=vel)
+        arm.toward(goal, vmax=0.5, feed=vel)
     vel = sim.true_pose(obj)[2]
     arm.grip = 1.0
     for k in range(40):  # keep moving with it while the fingers close
@@ -146,7 +166,12 @@ def _grab(arm, obj, jolt) -> tuple[bool, bool]:
         if held(sim, obj):
             break
         arm.tick()
-    return held(sim, obj), drifting
+    ok = held(sim, obj)
+    if sim.guard:
+        sim.guard.committed = False
+        if ok:
+            sim.guard.holding = obj
+    return ok, drifting
 
 
 def catch(sim, obj, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
@@ -166,35 +191,46 @@ def catch(sim, obj, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
         return SkillResult(False, str(e), sim.time - start, [obj])
 
 
-def replace_battery(sim, jolt=0.0, time_limit=60) -> SkillResult:
+def replace_battery(sim, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
     """jolt (m/s): kick the station as the arm reaches for the battery. 0 for no kick."""
     start = sim.time
-    arm = Arm(sim, time_limit)
+    arm = arm or Arm(sim, time_limit)
     got = catch(sim, "battery", jolt, arm=arm)
     if not got.ok:
         return got
+    if sim.guard:
+        sim.guard.holding = "battery"
     slot = sim.site_pos("slot_battery")
     try:
-        arm.wait(0.4)
+        arm.wait(0.1)
         here = arm.pos
-        arm.go([here[0], here[1], max(here[2], slot[2] + 0.12)], tol=0.01)
+        arm.go([here[0], here[1], max(here[2], slot[2] + 0.12)], tol=0.02, vmax=0.35)
         sim.set_state("REPAIRING", "Carrying it to the rover")
+        # turn the hand so the battery ends up level and lined up with its slot (either way round fits)
+        bat = sim.data.body("battery").xmat.reshape(3, 3)
+        hand = sim.data.site("robot/tcp").xmat.reshape(3, 3)
+        arm.rot = max((np.eye(3), FLIP), key=lambda r: np.trace(r.T @ bat)) @ bat.T @ hand
+        for _ in range(150):
+            arm.toward(arm._fk(arm.q))
+            if sim.slot_error()[1] < 3:
+                break
         hold = arm.pos - sim.true_pose("battery")[0]
-        arm.go(slot + hold + [0, 0, 0.12])
+        arm.go(slot + hold + [0, 0, 0.12], tol=0.01, vmax=0.4)
+        arm.go(slot + hold + [0, 0, 0.04], tol=0.006, vmax=0.3)
         if not held(sim, "battery"):
             raise Fail("lost_grip")
         sim.set_state("REPAIRING", "Seating the battery")
-        arm.wait(0.2)
         hold = arm.pos - sim.true_pose("battery")[0]
         end = sim.time + 6
         while sim.slot_error()[0] > 0.004 and sim.time < end:
-            arm.toward(slot + hold, vmax=0.06)
+            arm.toward(slot + hold, vmax=0.1)
         if not sim.latch_battery():
             raise Fail("not_seated")
+        if sim.guard:
+            sim.guard.holding = None
         arm.grip = 0.0
-        arm.wait(0.5)
-        arm.go(arm.pos + [0, 0, 0.15], tol=0.01)
-        arm.wait(0.5)
+        arm.wait(0.3)
+        arm.go(arm.pos + [0, 0, 0.15], tol=0.03, vmax=0.35)
         if sim.slot_error()[0] > 0.008:
             raise Fail("not_seated")
         return SkillResult(True, "done", sim.time - start, ["battery"])

@@ -30,7 +30,7 @@ from rover.runner import DEFAULTS, run_episode, run_grid  # noqa: E402
 from rover.sim.env import SIM  # noqa: E402
 
 LOGGER = getLogger(__name__)
-KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "parts")
+KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "parts", "rescue")
 
 
 class SimJamTest(Generic, EasyResource):
