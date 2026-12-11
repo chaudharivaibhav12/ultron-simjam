@@ -4,7 +4,8 @@
     python  scripts/watch.py --physics space               # Linux
 
 Green ball = tracked position (cameras), yellow ball = predicted position in 1 s.
-Memory is printed every few seconds and saved to out/watch/<world>_memory.json.
+Memory is shown as text in the viewer, printed every few seconds, written live to
+out/watch/live_memory.json and saved at the end to out/watch/<world>_memory.json.
 """
 import argparse
 import os
@@ -39,6 +40,34 @@ def markers(viewer):
             scn.ngeom += 1
 
 
+def overlay(viewer, mem, physics):
+    """Memory as text in the viewer: task progress top-left, objects bottom-left."""
+    if mem is None:
+        return
+    t = mem.task
+    cur = next((s for s in t["plan"] if s["status"] == "running"), None)
+    left = "WORLD\nSTEP NOW\nDONE\nNEXT"
+    right = f"{physics}  t={mem.world['t']:.1f}s  task {t['status']}\n" + \
+        (f"{cur['skill']} {cur['args'].get('obj', '')}" if cur else "-") + f"   ({getattr(SIM, 'hud', {}).get('step', '')})\n" + \
+        (", ".join(t["completed"]) or "-") + "\n" + (", ".join(t["next"]) or "-")
+    names, rows = [], []
+    for n, o in mem.world["objects"].items():
+        pr = o["predicted"][-1]["pos"] if o["predicted"] else o["pos"]
+        names.append(n)
+        rows.append(f"{o['status']:8} {o['motion']:10} pos {o['pos'][0]:+.2f} {o['pos'][1]:+.2f} {o['pos'][2]:+.2f}  "
+                    f"v {o['speed']*100:4.1f} cm/s  in 1s {pr[0]:+.2f} {pr[1]:+.2f} {pr[2]:+.2f}" + (f"  IN {o['in_slot']}" if o["in_slot"] else ""))
+    ev = mem.events[-4:]
+    names += ["", "events"] + [""] * (len(ev) - 1)
+    rows += ["", *[f"t={e['t']} {e['event']} {e.get('obj', e.get('skill', ''))}" for e in ev]]
+    try:
+        viewer.set_texts([
+            (mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT, left, right),
+            (mujoco.mjtFontScale.mjFONTSCALE_100, mujoco.mjtGridPos.mjGRID_BOTTOMLEFT, "\n".join(names), "\n".join(rows)),
+        ])
+    except Exception:
+        pass
+
+
 def run(physics, robot, parts, jolt, out, headless):
     """Runs runner.run_episode (exactly what demo.py runs) and shows its Sim in the viewer."""
     SIM.on_step, SIM._perception_attached = None, None
@@ -63,6 +92,8 @@ def run(physics, robot, parts, jolt, out, headless):
         if mem is None or time.monotonic() - last < 3:
             return
         last = time.monotonic()
+        os.makedirs(out, exist_ok=True)
+        mem.save(os.path.join(out, "live_memory.json"))   # open this file to see memory change
         print(f"\n[{physics} t={SIM.time:.1f}s] {SIM.hud.get('step', '')} | task: {mem.task['status']} done={mem.task['completed']} next={mem.task['next']}")
         for n, o in mem.world["objects"].items():
             tp = SIM.true_pose(n)[0]
@@ -78,6 +109,7 @@ def run(physics, robot, parts, jolt, out, headless):
             while v.is_running() and th.is_alive():
                 with SIM.lock:
                     markers(v)
+                    overlay(v, box.get("mem"), physics)
                     v.sync()
                 report()
                 time.sleep(1 / 30)
