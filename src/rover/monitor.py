@@ -3,7 +3,8 @@
 - A task "put X in its slot" is marked done by the brain once the robot finishes it and the cameras see X seated.
 - The monitor keeps watching. If a done part leaves its slot (knocked out, a jolt, drift), it reopens that task
   in memory, so the robot picks it up again as its next task.
-- A part must be out of its slot for a few camera frames in a row before we believe it (no flicker).
+- A part must be SEEN out of its slot for a few camera frames in a row before we believe it (no flicker;
+  a part YOLO simply can't see right now does not reopen anything).
 """
 from __future__ import annotations
 
@@ -25,7 +26,8 @@ class SceneMonitor:
         self.mem.update_world(obs, t, sim)
         for step in self.done_place_steps():
             part = step["args"]["obj"]
-            if perception.is_in_slot(obs, part):
+            seen = part in obs and obs[part].status == "seen"
+            if perception.is_in_slot(obs, part) or not seen:   # only a part we actually SEE out of its slot counts
                 self.out_count[part] = 0
                 continue
             self.out_count[part] = self.out_count.get(part, 0) + 1

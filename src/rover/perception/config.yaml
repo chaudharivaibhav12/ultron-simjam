@@ -6,7 +6,7 @@ width: 320
 height: 240
 keep_rgb: false             # colour images aren't needed by sim_seg; the demo script turns this on
 rate_hz: 10                 # perception updates per simulated second when attached to the sim
-detector: yolo              # yolo (our YOLOv8n on RGB; renders at 640x480) | sim_seg (sim masks) | viam
+detector: sim_seg           # what the policy sees with. The scene monitor always uses YOLO (perception.scene_camera())
 yolo:
   weights: models/parts_yolov8n.pt   # made by scripts/make_yolo_data.py + scripts/train_yolo.py
   min_confidence: 0.35

@@ -50,7 +50,7 @@ def object_catalog(model, data, name: str):
     return (hi - lo) / 2, (csum / vsum - data.xpos[bid]) if vsum else np.zeros(3)
 
 
-def localize(frames, dets_by_cam, half: dict, offset: dict | None = None) -> dict:
+def localize(frames, dets_by_cam, half: dict, offset: dict | None = None, prior: dict | None = None) -> dict:
     """Per object: fused world position, per-camera depth and pixel counts."""
     per_obj: dict[str, list] = {}
     for fr in frames:
@@ -68,6 +68,10 @@ def localize(frames, dets_by_cam, half: dict, offset: dict | None = None) -> dic
             per_obj.setdefault(d.label, []).append((fr.cam, p, vd, int(ok.sum()), float(np.median(dep[ok]))))
     out = {}
     for name, obs in per_obj.items():
+        if prior and name in prior:   # prefer the cameras that agree with where memory last had it
+            near = [o for o in obs if np.linalg.norm(o[1] - prior[name]) < 0.10]
+            if near:
+                obs = near
         if len(obs) >= 3:   # one camera far from the others is a false detection: drop it
             cs = np.array([p for _, p, *_ in obs])
             keep = np.linalg.norm(cs - np.median(cs, axis=0), axis=1) < 0.06

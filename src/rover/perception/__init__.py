@@ -100,7 +100,9 @@ class Perception:
                                   with_rgb=self.detector.name != "sim_seg" or self.cfg.get("keep_rgb", False))
         dets = {f.cam: [d for d in self.detector.detect(f) if d.mask.sum() >= self.cfg.get("min_pixels", 12)] for f in frames}
         self.last_frames, self.last_dets = frames, dets
-        meas = localize(frames, dets, self.half, self.offset)
+        prior = dict(self.tracker.remembered)                       # where each part was left...
+        prior.update({n: tr.pos for n, tr in self.tracker.tracks.items()})  # ...or where we last tracked it
+        meas = localize(frames, dets, self.half, self.offset, prior)
         self.tracker.update(sim.time, meas, self.half)
         return self.states(sim)
 
@@ -159,6 +161,17 @@ _P = Perception()
 
 def get() -> Perception:
     return _P
+
+
+_YOLO = None
+
+
+def scene_camera() -> Perception:
+    """A second perception, with YOLO on RGB (+ depth): the scene monitor watches the parts and slots with it."""
+    global _YOLO
+    if _YOLO is None:
+        _YOLO = Perception({**CONFIG, "detector": "yolo", "width": 640, "height": 480, "rate_hz": 5})
+    return _YOLO
 
 
 def perceive(sim) -> dict[str, ObjState]:

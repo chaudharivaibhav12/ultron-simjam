@@ -7,6 +7,7 @@
     python mission.py --video mission.mp4
     python mission.py --jeopardize                      # knock each part out again after it is fitted: must redo it
     mjpython mission.py --view                          # replay it in MuJoCo's 3D viewer (python on Linux)
+    mjpython mission.py --live --jeopardize             # watch it live in the 3D viewer
 
 Stages (space): replace the battery -> put the sensor cube back -> put the antenna back -> keep every part within
 reach the whole time (a thruster jolt sends parts drifting; the guard rescues any about to escape).
@@ -43,6 +44,7 @@ ap.add_argument("--jeopardize", type=float, nargs="?", const=1.0, default=0.0,
                 help="chance (0-1, default 1 if given) that each part is knocked out again right after it is fitted")
 ap.add_argument("--video", help="save an mp4 of the whole mission here")
 ap.add_argument("--view", action="store_true", help="afterwards, replay the mission in MuJoCo's 3D viewer")
+ap.add_argument("--live", action="store_true", help="watch it live in MuJoCo's 3D viewer (on macOS: mjpython mission.py --live)")
 ap.add_argument("--speed", type=float, default=1.0, help="replay speed for --view")
 ap.add_argument("--json", help="write every stage result here")
 a = ap.parse_args()
@@ -90,19 +92,54 @@ cur = {"seed": a.seed}
 
 
 results, all_ok = [], True
-for seed in range(a.seed, a.seed + a.seeds):
-    cur["seed"] = seed
-    print(f"\nMISSION  {a.policy} on {a.robot}, {a.physics}, {a.perception}, seed {seed}" + (", randomized" if a.randomize else ""))
-    r = run_mission(on_stage=show, robot=a.robot, policy=a.policy, physics=a.physics, perception=a.perception,
-                    parts=parts, jolt=a.jolt if a.physics == "space" else 0.0, seed=seed, randomize=a.randomize,
-                    rescue=not a.no_rescue, jeopardize=a.jeopardize)
-    st = r["metrics"]["stages"]
-    k = sum(s["passed"] for s in st)
-    ok = r["passed"] and k == len(st)
-    all_ok &= ok
-    log.append((seed, SIM.time, f"MISSION {'PASS' if ok else 'FAIL'}: {k}/{len(st)} stages"))
-    print(f"MISSION {'PASS' if ok else 'FAIL'}: {k}/{len(st)} stages  ({r['metrics']['sim_time_s']} s simulated, {r['metrics']['rescues']} rescues)")
-    results.append({"seed": seed, "passed": ok, "stages": st, "metrics": r["metrics"]})
+
+
+def run_all():
+    global all_ok
+    for seed in range(a.seed, a.seed + a.seeds):
+        cur["seed"] = seed
+        print(f"\nMISSION  {a.policy} on {a.robot}, {a.physics}, {a.perception}, seed {seed}" + (", randomized" if a.randomize else ""))
+        r = run_mission(on_stage=show, robot=a.robot, policy=a.policy, physics=a.physics, perception=a.perception,
+                        parts=parts, jolt=a.jolt if a.physics == "space" else 0.0, seed=seed, randomize=a.randomize,
+                        rescue=not a.no_rescue, jeopardize=a.jeopardize)
+        st = r["metrics"]["stages"]
+        k = sum(s["passed"] for s in st)
+        ok = r["passed"] and k == len(st)
+        all_ok &= ok
+        log.append((seed, SIM.time, f"MISSION {'PASS' if ok else 'FAIL'}: {k}/{len(st)} stages"))
+        print(f"MISSION {'PASS' if ok else 'FAIL'}: {k}/{len(st)} stages  ({r['metrics']['sim_time_s']} s simulated, {r['metrics']['rescues']} rescues)")
+        results.append({"seed": seed, "passed": ok, "stages": st, "metrics": r["metrics"]})
+
+
+if a.live:
+    # Live view: the mission runs in a thread, this (main) thread draws MuJoCo's viewer with the mission log.
+    import threading
+    import time
+
+    import mujoco
+    import mujoco.viewer
+
+    SIM.reset(seed=a.seed, physics=a.physics, robot=a.robot)  # build the model first, so the viewer can open it
+    SIM.realtime = True
+    th = threading.Thread(target=run_all, daemon=True)
+    th.start()
+    with mujoco.viewer.launch_passive(SIM.model, SIM.data) as v:
+        while v.is_running() and th.is_alive():
+            with SIM.lock:
+                lines = [ln for _, _, ln in log[-8:]]
+                try:
+                    v.set_texts([(mujoco.mjtFontScale.mjFONTSCALE_150, mujoco.mjtGridPos.mjGRID_TOPLEFT,
+                                  f"{a.physics}  t={SIM.time:.1f}s", f"{SIM.hud.get('state', '')}  {SIM.hud.get('step', '')}"),
+                                 (mujoco.mjtFontScale.mjFONTSCALE_100, mujoco.mjtGridPos.mjGRID_BOTTOMLEFT,
+                                  "mission", "\n".join(lines) or "running")])
+                except Exception:
+                    pass
+                v.sync()
+            time.sleep(1 / 30)
+    th.join()
+    SIM.realtime = False
+else:
+    run_all()
 
 if a.seeds > 1:
     print(f"\nOVERALL {sum(x['passed'] for x in results)}/{len(results)} missions passed")

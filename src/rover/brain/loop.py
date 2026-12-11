@@ -23,34 +23,45 @@ def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], 
     when something knocks a fitted part out.
     jeopardize: chance (0..1) that each part, once fitted, gets knocked out of its slot again. With memory on, the
     brain checks every finished step is still true before going on, notices, and puts the part back."""
-    # Track objects continuously while skills run, and keep memory up to date.
-    # The scene monitor watches the cameras (about 10 times a second, even while a skill runs) and reopens a
-    # done task in memory as soon as its part leaves its slot.
+    # The policy tracks parts with its own perception (perception.get()). Separately, the scene monitor watches
+    # the scene with YOLO + depth (5 times a second, even while a skill runs), keeps memory's world up to date,
+    # and reopens a done task in memory as soon as its part leaves its slot.
     monitor = SceneMonitor(mem, on_reopen=(lambda st, msg: on_step(st, None, msg)) if on_step else None)
-    if perception.MODE == "vision":
-        perception.get().attach(sim, on_update=lambda o: monitor.on_frame(o, sim.time, sim) if mem.enabled
-                                else mem.update_world(o, sim.time, sim))
-    mem.update_world(perception.perceive(sim), sim.time, sim)
+    yolo = perception.scene_camera() if perception.MODE == "vision" else None
+
+    def look():
+        return yolo.update(sim) if yolo else perception.perceive(sim)
+
+    def seated(obs, obj):
+        """Done if YOLO sees the part in its slot. If YOLO can't see it at all, trust the policy's own cameras."""
+        if perception.is_in_slot(obs, obj):
+            return True
+        unseen = obj not in obs or obs[obj].status != "seen"
+        return bool(yolo) and unseen and perception.is_in_slot(perception.perceive(sim), obj)
+
+    if yolo:
+        perception.get().attach(sim)
+        yolo.attach(sim, on_update=lambda o: monitor.on_frame(o, sim.time, sim) if mem.enabled
+                    else mem.update_world(o, sim.time, sim))
+    mem.update_world(look(), sim.time, sim)
     mem.start_task(command, rule_plan(command, parts))
     retries = 0
     knocked = set()
     while True:
         if mem.enabled:  # one more look before choosing the next task (the arm is still, so one frame is enough)
-            monitor.on_frame(perception.perceive(sim), sim.time, sim, frames_needed=1)
+            monitor.on_frame(look(), sim.time, sim, frames_needed=1)
         step = mem.next_step()
         if step is None:
             break
         extra = {}
         if jolt and sim.physics == "space" and step["skill"] == "pick_place":
             extra, jolt = {"jolt": jolt}, 0.0  # kick the station once, as the arm reaches for the first part
-        obs = perception.perceive(sim)
-        mem.update_world(obs, sim.time, sim)
         res = skills[step["skill"]](sim, mem.world, **step["args"], **extra)
         sim.step(None, n=250)  # let things settle 0.5 s
-        obs = perception.perceive(sim)
+        obs = look()            # YOLO decides whether the task is really done
         mem.update_world(obs, sim.time, sim)
         obj = step["args"].get("obj")
-        ok = res.ok and (obj is None or perception.is_in_slot(obs, obj))
+        ok = res.ok and (obj is None or seated(obs, obj))
         if ok:
             mem.mark(step, "done")
             if on_step:
@@ -68,9 +79,9 @@ def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], 
             mem.failures.append({"step": step["skill"], "obj": obj, "reason": res.reason})
             if on_step:
                 on_step(step, False, res.reason if not res.ok else "not_in_slot")
-    obs = perception.perceive(sim)
+    obs = look()
     mem.update_world(obs, sim.time, sim)
-    seated = [o for o in parts if perception.is_in_slot(obs, o)]
-    mem.finish_task("done" if len(seated) == len(parts) else "failed")
-    return {"seated": seated, "failures": mem.failures, "steps": len(mem.plan), "retries": retries}
+    seated_parts = [o for o in parts if seated(obs, o)]
+    mem.finish_task("done" if len(seated_parts) == len(parts) else "failed")
+    return {"seated": seated_parts, "failures": mem.failures, "steps": len(mem.plan), "retries": retries}
 
