@@ -3,6 +3,7 @@ import time
 
 import numpy as np
 
+from rover import perception
 from rover.sim.env import SLOTS
 from rover.skills import SkillResult, catch
 from rover.skills.ik import hold, move_to
@@ -17,9 +18,9 @@ def pick_place(sim, world, obj: str, target: str = "", jolt: float = 0.0, **_):
         sim.jolt(jolt)
     t0 = time.monotonic()
     target = target or SLOTS.get(obj, "tray")
-    p = world["objects"][obj]["pos"] if obj in world.get("objects", {}) else sim.true_pose(obj)[0]
+    p = world["objects"][obj]["pos"] if obj in world.get("objects", {}) else perception.see(sim, obj)[0]
     p = np.asarray(p, float)
-    goal = sim.site_pos(target) + np.array([0, 0, 0.015])
+    goal = perception.slot_pos(target) + np.array([0, 0, 0.015])
     steps = [(p + [0, 0, ABOVE], 0.0), (p + [0, 0, -0.002], 0.0)]
     for pos, g in steps:
         if not move_to(sim, pos, gripper=g):

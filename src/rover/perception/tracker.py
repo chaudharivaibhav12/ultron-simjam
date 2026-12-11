@@ -48,8 +48,9 @@ def object_catalog(model, data, name: str):
 
 
 def localize(frames, dets_by_cam, half: dict, offset: dict | None = None) -> dict:
-    """Per object: fused world position, per-camera depth and pixel counts."""
-    per_obj: dict[str, list] = {}
+    """Per object: fused world position, orientation (principal axes), per-camera depth and pixel counts.
+    half[name] = half sizes, longest to shortest (from the parts spec)."""
+    raw: dict[str, list] = {}
     for fr in frames:
         for d in dets_by_cam.get(fr.cam, []):
             v, u = np.nonzero(d.mask)
@@ -57,22 +58,39 @@ def localize(frames, dets_by_cam, half: dict, offset: dict | None = None) -> dic
             ok = (dep > 0.01) & (dep < 20)
             if ok.sum() < 3:
                 continue
-            pts = fr.backproject(v[ok], u[ok], dep[ok])
-            p = np.median(pts, axis=0)
-            vd = fr.view_dir
-            h = half.get(d.label, np.full(3, 0.01))
-            p = p + vd * float(np.abs(vd) @ h)          # near surface -> centre
-            per_obj.setdefault(d.label, []).append((fr.cam, p, vd, int(ok.sum()), float(np.median(dep[ok]))))
+            raw.setdefault(d.label, []).append((fr, fr.backproject(v[ok], u[ok], dep[ok]), float(np.median(dep[ok]))))
     out = {}
-    for name, obs in per_obj.items():
+    for name, obs in raw.items():
+        axes = principal_axes(np.concatenate([pts for _, pts, _ in obs]))
+        h = np.asarray(half.get(name, np.full(3, 0.01)), float)
         num, den = np.zeros(3), np.zeros(3)
-        for _, p, vd, n, _ in obs:
-            w = ((1 - np.abs(vd)) ** 2 + 0.02) * min(1.0, n / 150)
+        for fr, pts, _ in obs:
+            vd = fr.view_dir
+            # near surface -> centre: push along the view ray by the object's half size in that direction
+            reach = float(np.abs(axes.T @ vd) @ h) if axes is not None else float(np.mean(h))
+            p = np.median(pts, axis=0) + vd * reach
+            w = ((1 - np.abs(vd)) ** 2 + 0.02) * min(1.0, len(pts) / 150)
             num += w * p
             den += w
-        out[name] = {"pos": num / den - (offset or {}).get(name, 0), "depth": {c: round(dd, 4) for c, _, _, _, dd in obs},
-                     "pixels": {c: n for c, _, _, n, _ in obs}, "cams": [c for c, *_ in obs]}
+        out[name] = {"pos": num / den - (offset or {}).get(name, 0), "depth": {fr.cam: round(dd, 4) for fr, _, dd in obs},
+                     "pixels": {fr.cam: len(pts) for fr, pts, _ in obs}, "cams": [fr.cam for fr, *_ in obs], "axes": axes}
     return out
+
+
+def principal_axes(pts: np.ndarray):
+    """Orientation from the object's 3D points: columns = longest, middle, shortest direction.
+    Signs are ambiguous, so they are fixed to a convention (shortest points up, longest +y-ish)."""
+    if len(pts) < 10:
+        return None
+    c = pts - pts.mean(axis=0)
+    w, v = np.linalg.eigh(c.T @ c / len(c))
+    v = v[:, ::-1]
+    if v[2, 2] < 0:
+        v[:, 2] *= -1
+    if v[1, 0] < 0 or (abs(v[1, 0]) < 1e-6 and v[0, 0] < 0):
+        v[:, 0] *= -1
+    v[:, 1] = np.cross(v[:, 2], v[:, 0])
+    return v
 
 
 @dataclass
@@ -87,6 +105,7 @@ class Track:
     depth: dict = field(default_factory=dict)
     cams: list = field(default_factory=list)
     n_seen: int = 1
+    axes: np.ndarray | None = None
 
     @property
     def pos(self):
@@ -155,7 +174,7 @@ class Tracker:
             if tr is None:
                 P = np.diag([SIGMA_MEAS ** 2] * 3 + [0.5 ** 2] * 3)
                 self.tracks[name] = Track(name, np.concatenate([m["pos"], np.zeros(3)]), P, t, t, half.get(name, np.full(3, .01)),
-                                          "drifting" if zero_g else "supported", m["depth"], m["cams"])
+                                          "drifting" if zero_g else "supported", m["depth"], m["cams"], axes=m.get("axes"))
                 continue
             y = m["pos"] - H @ tr.x
             S = H @ tr.P @ H.T + R
@@ -163,6 +182,8 @@ class Tracker:
             tr.x = tr.x + K @ y
             tr.P = (np.eye(6) - K @ H) @ tr.P
             tr.last_seen, tr.depth, tr.cams, tr.n_seen = t, m["depth"], m["cams"], tr.n_seen + 1
+            if m.get("axes") is not None:
+                tr.axes = m["axes"]
             if tr.mode != "ballistic" and np.linalg.norm(tr.vel) < 0.01:
                 tr.x[3:] *= 0.5   # a resting object doesn't creep
         self.t = t

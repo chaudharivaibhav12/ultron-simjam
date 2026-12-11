@@ -1,13 +1,15 @@
 """Catch a part that may be drifting, and seat the battery in the rover. Works on any robot YAML.
 
-Uses the simulator's true positions for now; perception can replace sim.true_pose
-later without changing the logic here.
+Everything the robot knows about the parts comes from perception (cameras + YOLO + depth +
+tracker + memory) and about itself from its own joints and gripper. Nothing is read from the
+simulator's world state here; only the test's grader does that.
 """
 from __future__ import annotations
 
 import mujoco
 import numpy as np
 
+from rover import perception
 from rover.sim.env import Action
 from rover.skills import SkillResult
 
@@ -100,24 +102,45 @@ class Arm:
             self.tick()
 
 
+def _finger(sim):
+    """(joint qpos address, fully-closed value, range) of the gripper's first finger joint."""
+    m = sim.model
+    for j in range(m.njnt):
+        n = m.joint(j).name
+        if n.startswith("robot/") and ("finger_joint1" in n or "left_driver_joint" in n):
+            lo, hi = m.jnt_range[j]
+            closed = hi if sim.robot.gripper_closed > sim.robot.gripper_open else lo
+            return m.jnt_qposadr[j], closed, hi - lo
+    return None
+
+
 def held(sim, obj) -> bool:
-    """True if at least two parts of the gripper are touching obj and it is between the fingers."""
-    m, d = sim.model, sim.data
-    target, fingers = m.body(obj).id, set()
-    for c in d.contact[:d.ncon]:
-        a, b = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
-        if target in (a, b):
-            other = b if a == target else a
-            if m.body(other).name.startswith("robot/"):
-                fingers.add(other)
-    return len(fingers) >= 2 and np.linalg.norm(sim.true_pose(obj)[0] - sim.tcp_pose()[0]) < 0.04
+    """Gripper encoder: closed command but the fingers stopped early, so something is between
+    them; and perception puts obj at the hand. (No contact or pose reads from the simulator.)"""
+    f = _finger(sim)
+    if f is None:
+        return False
+    adr, closed, span = f
+    gap = abs(float(sim.data.qpos[adr]) - closed)   # the robot's own joint encoder
+    s = perception.see(sim, obj)
+    near = s is not None and np.linalg.norm(s[0] - sim.tcp_pose()[0]) < 0.05
+    return gap > 0.1 * span and near
+
+
+def _see(sim, obj):
+    s = perception.see(sim, obj)
+    if s is None:
+        raise Fail("not_seen")
+    return s
 
 
 def _turn(arm, obj):
     """Turn the gripper so its fingers close across the part's narrow side."""
-    R = arm.sim.data.body(obj).xmat.reshape(3, 3)
+    A = _see(arm.sim, obj)[2]   # perceived axes: longest, middle, shortest
+    if A is None:
+        return
     # the direction the fingers close along: the battery's 35 mm side, across the antenna, through the wheel
-    close = {"battery": R[:, 0], "antenna": np.cross(R[:, 2], [0, 0, 1]), "spare_wheel": R[:, 2]}.get(obj, R[:, 0])[:2]
+    close = {"battery": A[:, 1], "antenna": np.cross(A[:, 0], [0, 0, 1]), "spare_wheel": A[:, 2]}.get(obj, A[:, 1])[:2]
     if np.linalg.norm(close) < 0.3:
         return
     cx, cy = close / np.linalg.norm(close)
@@ -136,7 +159,7 @@ def _grab(arm, obj, jolt) -> tuple[bool, bool]:
     arm.grip = 0.0
     end = sim.time + 12
     while True:
-        p, _, vel = sim.true_pose(obj)
+        p, vel, _ = _see(sim, obj)
         drifting = drifting or np.linalg.norm(vel) > 0.01
         goal = p + [0, 0, offset + GRASP_UP]
         err = np.linalg.norm(arm.pos - goal)
@@ -157,16 +180,18 @@ def _grab(arm, obj, jolt) -> tuple[bool, bool]:
         if sim.time > end or np.linalg.norm(p - base) > 1.0:
             raise Fail("out_of_reach")
         arm.toward(goal, vmax=0.5, feed=vel)
-    vel = sim.true_pose(obj)[2]
+    vel = _see(sim, obj)[1]
     arm.grip = 1.0
     for k in range(40):  # keep moving with it while the fingers close
-        here = arm.pos if k > 15 else sim.true_pose(obj)[0] + [0, 0, GRASP_UP]
+        here = arm.pos if k > 15 else _see(sim, obj)[0] + [0, 0, GRASP_UP]
         arm.toward(here, vmax=0.1, feed=vel * max(0, 1 - k / 15))
     for _ in range(50):  # give slow fingers up to a second to close
         if held(sim, obj):
             break
         arm.tick()
     ok = held(sim, obj)
+    if ok:
+        perception.get().grasped(sim, obj)   # it moves with the hand now
     if sim.guard:
         sim.guard.committed = False
         if ok:
@@ -191,6 +216,22 @@ def catch(sim, obj, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
         return SkillResult(False, str(e), sim.time - start, [obj])
 
 
+_BAT_R = {}
+
+
+def _battery_R(sim):
+    """The battery's orientation as the cameras last saw it (before the hand covered it)."""
+    A = _see(sim, "battery")[2]
+    if A is None:
+        return _BAT_R.get("last")
+    # perceived axes (longest, middle, shortest) -> the battery's own frame (x 35 mm, y 60 mm, z 25 mm)
+    R = np.column_stack([A[:, 1], A[:, 0], A[:, 2]])
+    if np.linalg.det(R) < 0:
+        R[:, 0] *= -1
+    _BAT_R["last"] = R
+    return R
+
+
 def replace_battery(sim, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
     """jolt (m/s): kick the station as the arm reaches for the battery. 0 for no kick."""
     start = sim.time
@@ -200,38 +241,40 @@ def replace_battery(sim, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
         return got
     if sim.guard:
         sim.guard.holding = "battery"
-    slot = sim.site_pos("slot_battery")
+    slot = perception.slot_pos("slot_battery")
     try:
         arm.wait(0.1)
         here = arm.pos
         arm.go([here[0], here[1], max(here[2], slot[2] + 0.12)], tol=0.02, vmax=0.35)
         sim.set_state("REPAIRING", "Carrying it to the rover")
         # turn the hand so the battery ends up level and lined up with its slot (either way round fits)
-        bat = sim.data.body("battery").xmat.reshape(3, 3)
-        hand = sim.data.site("robot/tcp").xmat.reshape(3, 3)
-        arm.rot = max((np.eye(3), FLIP), key=lambda r: np.trace(r.T @ bat)) @ bat.T @ hand
-        for _ in range(150):
-            arm.toward(arm._fk(arm.q))
-            if sim.slot_error()[1] < 3:
-                break
-        hold = arm.pos - sim.true_pose("battery")[0]
+        bat = _battery_R(sim)            # perceived, measured just before it was grasped
+        hand = perception._tcp(sim)[1]   # from the arm's own joints
+        if bat is not None:
+            arm.rot = max((np.eye(3), FLIP), key=lambda r: np.trace(r.T @ bat)) @ bat.T @ hand
+            for _ in range(150):
+                arm.toward(arm._fk(arm.q))
+                if np.linalg.norm(arm.rot - perception._tcp(sim)[1]) < 0.05:
+                    break
+        hold = arm.pos - _see(sim, "battery")[0]
         arm.go(slot + hold + [0, 0, 0.12], tol=0.01, vmax=0.4)
         arm.go(slot + hold + [0, 0, 0.04], tol=0.006, vmax=0.3)
         if not held(sim, "battery"):
             raise Fail("lost_grip")
         sim.set_state("REPAIRING", "Seating the battery")
-        hold = arm.pos - sim.true_pose("battery")[0]
+        hold = arm.pos - _see(sim, "battery")[0]
         end = sim.time + 6
-        while sim.slot_error()[0] > 0.004 and sim.time < end:
+        while np.linalg.norm(_see(sim, "battery")[0] - slot) > 0.004 and sim.time < end:
             arm.toward(slot + hold, vmax=0.1)
-        if not sim.latch_battery():
-            raise Fail("not_seated")
+        sim.latch_battery()   # the rover's slot magnet: it only holds if the battery is really in place
         if sim.guard:
             sim.guard.holding = None
         arm.grip = 0.0
+        perception.get().released("battery")
         arm.wait(0.3)
         arm.go(arm.pos + [0, 0, 0.15], tol=0.03, vmax=0.35)
-        if sim.slot_error()[0] > 0.008:
+        arm.wait(0.4)   # let the cameras get a clear look now the hand is out of the way
+        if perception.perceive(sim)["battery"].in_slot is None:
             raise Fail("not_seated")
         return SkillResult(True, "done", sim.time - start, ["battery"])
     except Fail as e:

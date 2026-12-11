@@ -17,12 +17,21 @@ import numpy as np
 import yaml
 
 from rover.perception.cameras import CameraRig
-from rover.perception.detectors import SimSegDetector
-from rover.perception.tracker import Tracker, localize, object_catalog
+from rover.perception.detectors import SimSegDetector, YoloDetector
+from rover.perception.tracker import Tracker, localize
 from rover.sim.env import LOOSE, SLOTS
 
 CONFIG = yaml.safe_load((Path(__file__).parent / "config.yaml").read_text())
+ROOT = Path(__file__).resolve().parents[3]          # repo root (models/ lives there)
+SLOTS_AT = {k: np.array(v, float) for k, v in CONFIG.get("slots", {}).items()}   # from the rover's drawing
+
+
+def slot_pos(name: str) -> np.ndarray:
+    """Where a slot is, from the spec (what a real robot would know), not from the simulator."""
+    return SLOTS_AT[name].copy()
 MODE = os.environ.get("ROVER_PERCEPTION", "vision")
+if os.environ.get("ROVER_DETECTOR"):          # e.g. ROVER_DETECTOR=sim_seg to compare
+    CONFIG["detector"] = os.environ["ROVER_DETECTOR"]
 
 SLOT_TOL_M = {"battery": 0.012}  # vision is good to a few mm; other parts use 0.03 until they have real slots
 STILL_M_S = 0.03
@@ -43,6 +52,7 @@ class ObjState:
     depth: dict = field(default_factory=dict)   # camera -> median depth of the object's pixels (m)
     cams: list = field(default_factory=list)
     predictions: list = field(default_factory=list)  # [{"in_s", "at_t", "pos"}]
+    axes: np.ndarray | None = None  # 3x3, columns = longest, middle, shortest direction (from the 3D points)
 
 
 def support_z(p) -> float:
@@ -63,12 +73,35 @@ class Perception:
         self.model = sim.model
         objs = self.cfg.get("objects") or LOOSE
         self.objects = [o for o in objs if _has_body(sim.model, o)]
-        cat = {o: object_catalog(sim.model, sim.data, o) for o in self.objects}
-        self.half = {o: c[0] for o, c in cat.items()}
-        self.offset = {o: c[1] for o, c in cat.items()}
-        self.detector = self.custom_detector or SimSegDetector(sim.model, self.objects)
+        sizes = self.cfg.get("parts", {})
+        self.half = {o: np.array(sizes.get(o, [0.02] * 3), float) / 2 for o in self.objects}
+        self.offset = {}
+        self.attached = {}   # obj -> offset in the gripper frame, while the gripper holds it
+        self.detector = self.custom_detector or self._make_detector(sim)
         self.tracker = Tracker(sim.g_vec, support_z)
         self.t0 = sim.time
+
+    def _make_detector(self, sim):
+        kind = self.cfg.get("detector", "yolo")
+        if kind == "yolo":
+            if self._yolo is None:
+                self._yolo = YoloDetector(self.cfg, self.cfg.get("parts", {}), ROOT)
+            return self._yolo
+        return SimSegDetector(sim.model, self.objects)   # debug only: reads the simulator's masks
+
+    _yolo = None
+
+    # ---------- what the gripper holds (known from the robot's own grasp, not from the sim) ----------
+    def grasped(self, sim, obj):
+        """The gripper closed on obj: from now on it moves with the hand until released."""
+        if self.tracker is None or obj not in self.tracker.tracks:
+            return
+        p, R = _tcp(sim)
+        tr = self.tracker.tracks[obj]
+        self.attached[obj] = (R.T @ (tr.pos - p), None if tr.axes is None else R.T @ tr.axes)
+
+    def released(self, obj):
+        self.attached.pop(obj, None)
 
     def set_detector(self, det):
         self.custom_detector = det
@@ -83,6 +116,9 @@ class Perception:
         dets = {f.cam: [d for d in self.detector.detect(f) if d.mask.sum() >= self.cfg.get("min_pixels", 12)] for f in frames}
         self.last_frames, self.last_dets = frames, dets
         meas = localize(frames, dets, self.half, self.offset)
+        p, R = _tcp(sim)
+        for o, (off, rel) in self.attached.items():   # a held part moves with the hand; cameras barely see it
+            meas[o] = {**meas.get(o, {"depth": {}, "cams": []}), "pos": p + R @ off, "axes": None if rel is None else R @ rel}
         self.tracker.update(sim.time, meas, self.half)
         return self.states(sim)
 
@@ -94,15 +130,16 @@ class Perception:
             ahead = max(0.0, sim.time - tr.t)
             pos = self.tracker.predict(tr, ahead) if ahead > 0 else tr.pos.copy()
             status = "seen" if age < 1e-6 else ("lost" if age > 2.0 else "occluded")
-            if np.linalg.norm(pos - tcp) < HELD_M:
+            if o in self.attached:
                 status = "held"
             slot = SLOTS.get(o)
-            seated = bool(slot) and np.linalg.norm(pos - sim.site_pos(slot)) < SLOT_TOL_M.get(o, 0.03) and np.linalg.norm(tr.vel) < STILL_M_S
+            seated = bool(slot) and np.linalg.norm(pos - slot_pos(slot)) < SLOT_TOL_M.get(o, 0.03) and np.linalg.norm(tr.vel) < STILL_M_S
             preds = [{"in_s": h, "at_t": round(tr.t + h, 3), "pos": np.round(self.tracker.predict(tr, h), 4).tolist()}
                      for h in self.cfg.get("predict_horizons_s", [0.5, 1.0])]
             conf = float(np.exp(-age / 1.0)) * float(min(1.0, tr.n_seen / 3))
             out[o] = ObjState(pos, tr.vel.copy(), tr.last_seen, round(conf, 3), slot if seated else None,
-                              status, tr.mode, dict(tr.depth), list(tr.cams), preds)
+                              status, tr.mode, dict(tr.depth), list(tr.cams), preds,
+                              None if tr.axes is None else tr.axes.copy())
         return out
 
     def attach(self, sim, on_update=None):
@@ -126,6 +163,15 @@ class Perception:
         sim._perception_attached = self
 
     tracker = None
+
+
+def _tcp(sim):
+    """The hand's pose from the robot's own joint encoders (forward kinematics)."""
+    p, q = sim.tcp_pose()
+    R = np.zeros(9)
+    import mujoco
+    mujoco.mju_quat2Mat(R, q)
+    return p, R.reshape(3, 3)
 
 
 def _has_body(m, name):
@@ -160,9 +206,28 @@ def _truth(sim) -> dict[str, ObjState]:
     for o in LOOSE:
         pos, _, vel = sim.true_pose(o)
         slot = SLOTS.get(o)
-        seated = slot and np.linalg.norm(pos - sim.site_pos(slot)) < 0.008 and np.linalg.norm(vel) < 0.02
-        out[o] = ObjState(pos, vel, sim.time, 1.0, slot if seated else None)
+        seated = slot and np.linalg.norm(pos - slot_pos(slot)) < 0.008 and np.linalg.norm(vel) < 0.02
+        R = sim.data.body(o).xmat.reshape(3, 3)
+        out[o] = ObjState(pos, vel, sim.time, 1.0, slot if seated else None, axes=_axes_from_R(o, R))
     return out
+
+
+def _axes_from_R(obj, R):
+    """Truth mode only: the body's axes in the same longest/middle/shortest order perception uses."""
+    local = {"battery": (1, 0, 2), "antenna": (2, 0, 1), "sensor_cube": (2, 0, 1), "spare_wheel": (0, 1, 2)}.get(obj, (0, 1, 2))
+    v = R[:, list(local)].copy()
+    if v[2, 2] < 0:
+        v[:, 2] *= -1
+    if v[1, 0] < 0:
+        v[:, 0] *= -1
+    v[:, 1] = np.cross(v[:, 2], v[:, 0])
+    return v
+
+
+def see(sim, obj):
+    """What the robot knows about obj right now: (pos, vel, axes), or None if never seen."""
+    s = perceive(sim).get(obj)
+    return None if s is None else (np.asarray(s.pos, float), np.asarray(s.vel, float), s.axes)
 
 
 def predict(state: ObjState, dt: float) -> np.ndarray:

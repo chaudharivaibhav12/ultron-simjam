@@ -124,7 +124,7 @@ class Guard:
     def parking_spot(self, obj):
         """The roomiest place in the inner sphere, clear of other objects and of the rover's slot."""
         avoid = [r["pos"][:2] for n, r in self.tracks.items() if n != obj and r["zone"] not in ("lost",)]
-        avoid.append(self.sim.site_pos("slot_battery")[:2])
+        avoid.append(perception.slot_pos("slot_battery")[:2])
         best, room = CENTER, -1.0
         for x in np.arange(0.0, 0.25, 0.03):
             for y in np.arange(-0.14, 0.20, 0.03):
@@ -188,7 +188,7 @@ class Guard:
                     self.note("repair interrupted", "battery")
                     self.target = None
                     self.rescue(arm, e.obj)
-                    if sim.data.eq_active[sim.model.equality("eq_battery").id]:
+                    if perception.perceive(sim)["battery"].in_slot:
                         return SkillResult(True, "done", sim.time - start, ["battery"])  # it was already fitted
                     self.note("repair resumed", "battery")
             except catch.Fail as e:

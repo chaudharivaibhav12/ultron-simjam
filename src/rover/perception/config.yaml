@@ -2,11 +2,15 @@
 # straight down from the ceiling (x, y), side_cam looks across the bench from +X (y, z).
 # front_cam is an extra oblique view that helps when the arm blocks one of the others.
 cameras: [top_cam, side_cam, front_cam]
-width: 320
-height: 240
+width: 640                  # YOLO needs the parts to be more than a few pixels
+height: 480
 keep_rgb: false             # colour images aren't needed by sim_seg; the demo script turns this on
 rate_hz: 10                 # perception updates per simulated second when attached to the sim
-detector: sim_seg           # sim_seg (MuJoCo instance masks) | viam (a Viam vision service, e.g. YOLOv8)
+detector: yolo              # yolo (our fine-tuned YOLOv8 on RGB) | viam (a Viam vision service) | sim_seg (sim masks, debug only)
+yolo:
+  weights: models/parts_yolov8n.pt   # relative to the repo root; made by scripts/train_yolo.py
+  min_confidence: 0.35
+  imgsz: 640
 viam:
   vision_service: yolo      # name of the vision service on the machine
   min_confidence: 0.4
@@ -15,3 +19,16 @@ depth_noise_m: 0.0005       # Gaussian noise on the depth image (std at 1 m, gro
 min_pixels: 12              # smaller masks are ignored
 objects: null                # null = the parts the sim lists as loose (env.LOOSE); the tools are decoration
 predict_horizons_s: [0.5, 1.0]
+
+# What the robot knows from spec sheets, not from the simulator.
+parts:                      # full sizes, longest to shortest (m)
+  battery:     [0.060, 0.0356, 0.0256]
+  antenna:     [0.088, 0.016, 0.016]
+  sensor_cube: [0.033, 0.030, 0.030]
+  spare_wheel: [0.050, 0.050, 0.022]
+slots:                      # where each socket's mouth is, from the rover's drawing (rover is bolted to the bench)
+  slot_battery: [0.18, -0.10, 0.5385]
+  slot_antenna: [0.11, -0.04, 0.527]
+  slot_sensor:  [0.065, -0.08, 0.527]
+  slot_wheel:   [0.26, -0.035, 0.527]
+  tray:         [0.14, 0.27, 0.42]
