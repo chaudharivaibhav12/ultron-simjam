@@ -32,3 +32,17 @@ slots:                      # where each socket's mouth is, from the rover's dra
   slot_sensor:  [0.065, -0.08, 0.527]
   slot_wheel:   [0.26, -0.035, 0.527]
   tray:         [0.14, 0.27, 0.42]
+
+# Where the parts were left at the end of the last session (the memory's object locations).
+# A part is only accepted the first time near here; after that the tracker follows it.
+remembered:
+  earth:
+    battery: [0.10, 0.22, 0.4325]
+    antenna: [0.22, 0.31, 0.424]
+    sensor_cube: [-0.05, 0.29, 0.435]
+    spare_wheel: [0.34, 0.27, 0.430]
+  space:
+    battery: [0.06, 0.17, 0.62]
+    antenna: [0.27, 0.03, 0.62]
+    sensor_cube: [0.20, 0.17, 0.60]
+    spare_wheel: [0.02, -0.13, 0.62]

@@ -21,6 +21,8 @@ SIGMA_ACC = 1.0      # m/s^2, how hard things can be pushed around (lower = smoo
 SIGMA_MEAS = 0.004   # m, fused position noise
 LOST_AFTER_S = 2.0
 GATE_M = 0.15        # a new measurement this far from the track (seen <1 s ago) is ignored
+MAX_SPEED_M_S = 0.4  # parts here never move faster than this (bounds how far a track can jump)
+REMEMBER_R_M = 0.12  # first sighting must be this close to the remembered spot
 COAST_S = 0.3        # s of unseen motion we extrapolate before freezing the last estimate
 
 
@@ -147,6 +149,7 @@ class Tracker:
         self.g = np.asarray(g_vec, float)
         self.support_z = support_z   # (x, y, z) -> height of the surface under that point
         self.tracks: dict[str, Track] = {}
+        self.remembered: dict = {}   # name -> where memory says the part was left (gates the first sighting)
         self.t = None
 
     def update(self, t: float, meas: dict, half: dict):
@@ -179,13 +182,16 @@ class Tracker:
         for name, m in meas.items():
             tr = self.tracks.get(name)
             if tr is None:
+                if self.remembered and name in self.remembered and \
+                        np.linalg.norm(m["pos"] - self.remembered[name]) > REMEMBER_R_M:
+                    continue    # not where memory says it was left: probably a false detection
                 P = np.diag([SIGMA_MEAS ** 2] * 3 + [0.5 ** 2] * 3)
                 self.tracks[name] = Track(name, np.concatenate([m["pos"], np.zeros(3)]), P, t, t, half.get(name, np.full(3, .01)),
                                           "drifting" if zero_g else "supported", m["depth"], m["cams"], axes=m.get("axes"))
                 continue
             y = m["pos"] - H @ tr.x
-            if np.linalg.norm(y) > GATE_M and t - tr.last_seen < 1.0:
-                continue        # far from where it was a moment ago: a wrong detection, not the object
+            if np.linalg.norm(y) > GATE_M + MAX_SPEED_M_S * (t - tr.last_seen):
+                continue        # farther than it could have moved since we last saw it: a wrong detection        # far from where it was a moment ago: a wrong detection, not the object
             S = H @ tr.P @ H.T + R
             K = tr.P @ H.T @ np.linalg.inv(S)
             tr.x = tr.x + K @ y

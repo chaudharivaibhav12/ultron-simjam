@@ -80,6 +80,8 @@ class Perception:
         self.attached = {}   # obj -> offset in the gripper frame, while the gripper holds it
         self.detector = self.custom_detector or self._make_detector(sim)
         self.tracker = Tracker(sim.g_vec, support_z)
+        world = "space" if np.linalg.norm(sim.g_vec) < 1e-6 else "earth"
+        self.tracker.remembered = {k: np.array(v, float) for k, v in (self.cfg.get("remembered", {}).get(world) or {}).items()}
         self.t0 = sim.time
 
     def _make_detector(self, sim):
