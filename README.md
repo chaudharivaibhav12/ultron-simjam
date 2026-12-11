@@ -12,7 +12,7 @@ fails, because the antenna drifts out of reach.
 - Arms: UFactory xArm7 (best in space), Franka Panda (best on Earth), UR5e with a Robotiq 2F-85 gripper
 - Policies: MPC (sampling-based model predictive control, the default in our configs), scripted closed-loop control, open-loop baseline
 - Team: Vaibhav, Julia, Vedant
-- Video: TODO
+- Video: see [Results](#results)
 
 ## Run it on Viam (about 5 minutes)
 
@@ -194,6 +194,28 @@ defaults), and `status` reports the stages finished so far while a mission runs.
 Our full sweep (MPC, seed 1, space, guard on cameras) is in [`docs/RESULTS.md`](docs/RESULTS.md):
 `sabotage` passes 8/8 on the xArm7 and `debris` passes 6/6 on the UR5e. The other combinations fail some stages,
 mostly an antenna drifting out of reach.
+
+## Results
+
+Every run is logged in [docs/RESULTS.md](docs/RESULTS.md). PASS means every stage passed, judged from simulator
+truth. Policy MPC, space, seed 1, rescue guard on cameras, unless noted.
+
+| Scenario | panda | ur5e | xarm7 |
+| --- | --- | --- | --- |
+| repair (battery swap) | 2/5 | 2/5 | 3/5 (**PASS 5/5** with `--randomize`) |
+| overhaul (4 parts, jolt after each) | 3/6 | 5/6 | 3/6 |
+| sabotage (fitted parts knocked out, redo) | 3/6 | 3/6 | **PASS 8/8** |
+| debris (all parts adrift) | 2/6 | **PASS 6/6** | 1/6 |
+
+On Earth with the scripted policy, Panda and UR5e passed the repair on 3 of 3 seeds.
+
+**Passing runs to watch**
+
+| Run | Video | Reproduce |
+| --- | --- | --- |
+| xArm7, sabotage, PASS 8/8 | VIDEO_LINK | `ROVER_PERCEPTION=vision python mission.py --scenario sabotage --robot xarm7 --policy mpc --perception truth --seed 1 --video sabotage-xarm7.mp4` |
+| UR5e, debris, PASS 6/6 | VIDEO_LINK | `ROVER_PERCEPTION=vision python mission.py --scenario debris --robot ur5e --policy mpc --perception truth --seed 1 --video debris-ur5e.mp4` |
+| xArm7, repair (randomized), PASS 5/5 | VIDEO_LINK | `ROVER_PERCEPTION=vision python mission.py --scenario repair --robot xarm7 --policy mpc --perception truth --seed 1 --randomize --video repair-xarm7.mp4` |
 
 ## Run it on your own computer (no Viam needed)
 
