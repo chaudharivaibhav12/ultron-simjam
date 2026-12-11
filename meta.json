@@ -16,8 +16,8 @@
   "entrypoint": "dist/main",
   "first_run": "",
   "build": {
-    "build": "./build.sh",
-    "setup": "./setup.sh",
+    "build": "sh build.sh",
+    "setup": "sh setup.sh",
     "path": "dist/archive.tar.gz",
     "arch": [
       "linux/amd64",
