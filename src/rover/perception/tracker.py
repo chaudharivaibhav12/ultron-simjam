@@ -20,6 +20,7 @@ import numpy as np
 SIGMA_ACC = 1.0      # m/s^2, how hard things can be pushed around (lower = smoother velocity)
 SIGMA_MEAS = 0.004   # m, fused position noise
 LOST_AFTER_S = 2.0
+GATE_M = 0.15        # a new measurement this far from the track (seen <1 s ago) is ignored
 COAST_S = 0.3        # s of unseen motion we extrapolate before freezing the last estimate
 
 
@@ -63,6 +64,12 @@ def localize(frames, dets_by_cam, half: dict, offset: dict | None = None) -> dic
     for name, obs in raw.items():
         axes = principal_axes(np.concatenate([pts for _, pts, _ in obs]))
         h = np.asarray(half.get(name, np.full(3, 0.01)), float)
+        if len(obs) >= 3:   # one camera far from the others is a false detection: drop it
+            cs = np.array([np.median(pts, axis=0) for _, pts, _ in obs])
+            mid = np.median(cs, axis=0)
+            keep = np.linalg.norm(cs - mid, axis=1) < 0.06
+            if keep.sum() >= 2:
+                obs = [o for o, k in zip(obs, keep) if k]
         num, den = np.zeros(3), np.zeros(3)
         for fr, pts, _ in obs:
             vd = fr.view_dir
@@ -177,6 +184,8 @@ class Tracker:
                                           "drifting" if zero_g else "supported", m["depth"], m["cams"], axes=m.get("axes"))
                 continue
             y = m["pos"] - H @ tr.x
+            if np.linalg.norm(y) > GATE_M and t - tr.last_seen < 1.0:
+                continue        # far from where it was a moment ago: a wrong detection, not the object
             S = H @ tr.P @ H.T + R
             K = tr.P @ H.T @ np.linalg.inv(S)
             tr.x = tr.x + K @ y
