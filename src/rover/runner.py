@@ -24,6 +24,7 @@ DEFAULTS = {
     "perception": "truth",  # truth: the simulator's exact poses; vision: estimated from top_cam + side_cam  # space only: rescue objects about to drift out of reach
     "command": "Replace the rover's battery",
     "randomize": False,  # move and turn every part a little, differently for each seed
+    "jeopardize": 0.0,  # chance each part, once fitted, is knocked out again (the brain must notice and redo it)
 }
 
 # the long-horizon mission: fix the rover, then put the loose parts back, keeping everything in reach throughout
@@ -55,14 +56,21 @@ def run_episode(on_stage=None, **overrides) -> dict:
     SIM.step(None, n=200)
     guard = SIM.guard = Guard(SIM, bool(c["rescue"])) if c["physics"] == "space" else None
     began = SIM.time
-    stages = []
+    stages, events = [], []
 
     def finished(step, ok, reason):
         obj = step["args"].get("obj")
         if obj is None:
             return
+        if ok is None:  # not a stage: the task was jeopardized
+            ev = {"event": reason, "obj": obj, "t": round(SIM.time - began, 1)}
+            events.append(ev)
+            if on_stage:
+                on_stage(ev)
+            return
         passed = _truly_seated(obj)
-        stage = {"stage": STAGE_NAMES.get(obj, obj), "obj": obj, "passed": passed, "t": round(SIM.time - began, 1),
+        name = STAGE_NAMES.get(obj, obj) + (" (again)" if step.get("redo") else "")
+        stage = {"stage": name, "obj": obj, "passed": passed, "t": round(SIM.time - began, 1),
                  "reason": "seated" if passed else (reason if reason != "done" else "not_seated")}
         if guard:
             stage["lost_so_far"] = sorted(guard.lost)
@@ -70,7 +78,8 @@ def run_episode(on_stage=None, **overrides) -> dict:
         stages.append(stage)
         if on_stage:
             on_stage(stage)
-    out = run_command(c["command"], SIM, skill_registry.get(c["policy"]), Memory(bool(c["memory"])), parts, jolt, on_step=finished)
+    out = run_command(c["command"], SIM, skill_registry.get(c["policy"]), Memory(bool(c["memory"])), parts, jolt, on_step=finished,
+                      jeopardize=float(c["jeopardize"]))
     # the referee: seated or not is judged from the simulator's truth, never from the robot's cameras
     out["seated"] = [o for o in parts if _truly_seated(o)]
     n, total = len(out["seated"]), len(parts)
@@ -107,7 +116,7 @@ def run_episode(on_stage=None, **overrides) -> dict:
         "summary": f"{'PASS' if passed else 'FAIL'} {tag}: {n}/{total} parts seated" + (f", {len(lost)} lost" if guard else ""),
         "metrics": {"seated": n, "total": total, "battery_error_mm": round(SIM.slot_error()[0] * 1000, 1), "retries": out["retries"], "lost": lost, "rescues": guard.rescues if guard else 0, "sim_time_s": round(SIM.time, 1),
                     "wall_s": round(time.monotonic() - t0, 1), "failures": out["failures"][:5],
-                    "events": guard.events[:20] if guard else [], "stages": stages},
+                    "events": guard.events[:20] if guard else [], "stages": stages, "jeopardized": events},
         "config": c,
     }
 

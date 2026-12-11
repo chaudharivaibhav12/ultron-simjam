@@ -186,6 +186,35 @@ class Sim:
             self.data.eq_active[eq] = 1
         return True
 
+    def knock_out(self, obj: str) -> str:
+        """Jeopardize the task: undo a fitted part. Space: its dock lets go and a bump sends it drifting.
+        Earth/moon: it is pulled out and left lying beside its slot. Returns what happened, for the log."""
+        name = "battery" if obj == "battery" else obj
+        with self.lock:
+            eq = self.model.equality(f"eq_{name}").id
+            self.data.eq_active[eq] = 0
+            j = self.model.body(obj).jntadr[0]
+            a, v = self.model.jnt_qposadr[j], self.model.jnt_dofadr[j]
+            slot = self.site_pos(SLOTS[obj])
+            out = slot[:2] - np.array([-0.32, 0.0])  # away from the robot's base
+            out = out / max(1e-9, np.linalg.norm(out))
+            if self.physics == "space":
+                d = np.r_[0.3 * out, 1.0]  # mostly up, off the rover, and a little outwards
+                d /= np.linalg.norm(d)
+                self.data.qpos[a:a + 3] += [0, 0, 0.02]
+                self.data.qvel[v:v + 3] = 0.012 * d
+                self.data.qvel[v + 3:v + 6] = self.rng.normal(0, 0.3, 3)
+                how = f"{obj.replace('_', ' ')} knocked out of its slot, drifting"
+            else:
+                side = np.array([-out[1], out[0]]) * (1 if self.rng.random() < 0.5 else -1)
+                self.data.qpos[a:a + 2] = slot[:2] + 0.07 * side
+                self.data.qpos[a + 2] += 0.01
+                self.data.qvel[v:v + 6] = 0
+                how = f"{obj.replace('_', ' ')} pulled out of its slot"
+            mujoco.mj_forward(self.model, self.data)
+        self.set_state("BROKEN", how.capitalize() + "!")
+        return how
+
     def set_state(self, state: str | None = None, step: str | None = None):
         """Update the mission display and the rover's status light."""
         if step is not None:
