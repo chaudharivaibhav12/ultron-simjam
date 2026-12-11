@@ -77,3 +77,48 @@ class ViamVisionDetector:
             med = np.median(dep)
             out.append(Detection(name, frame.cam, box & (np.abs(frame.depth - med) < 0.05), float(d.confidence)))
         return out
+
+
+def box_to_mask(frame, x0, y0, x1, y1, extent):
+    """A box on the image -> the pixels of the object inside it: the ones nearest the camera,
+    within the object's own size (the bench or wall behind is farther away)."""
+    h, w = frame.depth.shape
+    x0, y0, x1, y1 = max(0, int(x0)), max(0, int(y0)), min(w, int(np.ceil(x1))), min(h, int(np.ceil(y1)))
+    m = np.zeros((h, w), bool)
+    if x1 <= x0 or y1 <= y0:
+        return m
+    d = frame.depth[y0:y1, x0:x1]
+    near = np.percentile(d, 10)
+    m[y0:y1, x0:x1] = d < near + extent
+    return m
+
+
+class YoloDetector:
+    """Our YOLOv8 fine-tuned on the 4 parts, run on each camera's RGB image (ultralytics).
+    The same weights can be loaded into Viam's viam-labs:vision:yolov8 module."""
+    name = "yolo"
+
+    def __init__(self, cfg: dict, sizes: dict, root):
+        from pathlib import Path
+
+        from ultralytics import YOLO
+        y = cfg.get("yolo", {})
+        path = Path(y.get("weights", "models/parts_yolov8n.pt"))
+        self.model = YOLO(str(path if path.is_absolute() else Path(root) / path))
+        self.conf = float(y.get("min_confidence", 0.35))
+        self.imgsz = int(y.get("imgsz", 640))
+        self.extent = {k: float(max(v)) * 0.8 for k, v in sizes.items()}
+
+    def detect(self, frame) -> list[Detection]:
+        r = self.model.predict(frame.rgb, imgsz=self.imgsz, conf=self.conf, verbose=False)[0]
+        best = {}
+        for b, c, s in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.cls.cpu().numpy(), r.boxes.conf.cpu().numpy()):
+            name = r.names[int(c)]
+            if name not in best or s > best[name][1]:
+                best[name] = (b, float(s))
+        out = []
+        for name, (b, s) in best.items():   # one of each part, the most confident
+            m = box_to_mask(frame, *b, self.extent.get(name, 0.03))
+            if m.any():
+                out.append(Detection(name, frame.cam, m, s))
+        return out

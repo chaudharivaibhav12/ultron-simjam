@@ -55,6 +55,7 @@ class Sim:
     def reset(self, seed: int = 0, physics: str = "earth", robot: str = "panda", effects: dict | None = None,
               randomize: bool = False):
         """randomize: move every part a few cm from its usual spot and turn it, differently for each seed."""
+        self.randomized = randomize  # perception then does not expect parts at their usual spots
         with self.lock:
             if self.robot is None or self.robot.name != robot:
                 ensure_scene()

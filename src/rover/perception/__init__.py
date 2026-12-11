@@ -17,12 +17,17 @@ import numpy as np
 import yaml
 
 from rover.perception.cameras import CameraRig
-from rover.perception.detectors import SimSegDetector
+from rover.perception.detectors import SimSegDetector, YoloDetector
 from rover.perception.tracker import Tracker, localize, object_catalog
 from rover.sim.env import LOOSE, SLOTS
 
 CONFIG = yaml.safe_load((Path(__file__).parent / "config.yaml").read_text())
 MODE = os.environ.get("ROVER_PERCEPTION", "vision")
+if os.environ.get("ROVER_DETECTOR"):          # yolo (RGB, realistic) | sim_seg (sim masks)
+    CONFIG["detector"] = os.environ["ROVER_DETECTOR"]
+if CONFIG.get("detector") == "yolo":          # YOLO needs the parts to be more than a few pixels
+    CONFIG["width"], CONFIG["height"] = 640, 480
+ROOT = Path(__file__).resolve().parents[3]
 
 SLOT_TOL_M = {"battery": 0.012}  # vision is good to a few mm; other parts use 0.03 until they have real slots
 STILL_M_S = 0.03
@@ -66,9 +71,22 @@ class Perception:
         cat = {o: object_catalog(sim.model, sim.data, o) for o in self.objects}
         self.half = {o: c[0] for o, c in cat.items()}
         self.offset = {o: c[1] for o, c in cat.items()}
-        self.detector = self.custom_detector or SimSegDetector(sim.model, self.objects)
+        self.detector = self.custom_detector or self._make_detector(sim)
         self.tracker = Tracker(sim.g_vec, support_z)
+        world = "space" if np.linalg.norm(sim.g_vec) < 1e-6 else "earth"
+        usual = {} if getattr(sim, "randomized", False) else (self.cfg.get("remembered", {}).get(world) or {})
+        self.tracker.remembered = {k: np.array(v, float) for k, v in usual.items()}
         self.t0 = sim.time
+
+    _yolo = None
+
+    def _make_detector(self, sim):
+        if self.cfg.get("detector") == "yolo":
+            if Perception._yolo is None:
+                sizes = {o: 2 * self.half[o] for o in self.objects}
+                Perception._yolo = YoloDetector(self.cfg, sizes, ROOT)
+            return Perception._yolo
+        return SimSegDetector(sim.model, self.objects)
 
     def set_detector(self, det):
         self.custom_detector = det

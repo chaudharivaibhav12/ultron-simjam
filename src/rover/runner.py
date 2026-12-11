@@ -78,8 +78,10 @@ def run_episode(on_stage=None, **overrides) -> dict:
         stages.append(stage)
         if on_stage:
             on_stage(stage)
-    out = run_command(c["command"], SIM, skill_registry.get(c["policy"]), Memory(bool(c["memory"])), parts, jolt, on_step=finished,
+    mem = Memory(bool(c["memory"]))
+    out = run_command(c["command"], SIM, skill_registry.get(c["policy"]), mem, parts, jolt, on_step=finished,
                       jeopardize=float(c["jeopardize"]))
+    mem.save(f"out/memory_{c['physics']}_seed{c['seed']}.json")  # task list, world state and event log, to inspect
     # the referee: seated or not is judged from the simulator's truth, never from the robot's cameras
     out["seated"] = [o for o in parts if _truly_seated(o)]
     n, total = len(out["seated"]), len(parts)

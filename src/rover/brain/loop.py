@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from rover import perception
 from rover.memory import Memory
+from rover.monitor import SceneMonitor
 from rover.sim.env import SLOTS
 
 MAX_RETRIES = 2
-MAX_REDOS = 2  # per part: how many times the brain puts back a part that was knocked out after it was fitted
 
 
 def rule_plan(command: str, parts: list[str]) -> list[dict]:
@@ -24,15 +24,19 @@ def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], 
     jeopardize: chance (0..1) that each part, once fitted, gets knocked out of its slot again. With memory on, the
     brain checks every finished step is still true before going on, notices, and puts the part back."""
     # Track objects continuously while skills run, and keep memory up to date.
+    # The scene monitor watches the cameras (about 10 times a second, even while a skill runs) and reopens a
+    # done task in memory as soon as its part leaves its slot.
+    monitor = SceneMonitor(mem, on_reopen=(lambda st, msg: on_step(st, None, msg)) if on_step else None)
     if perception.MODE == "vision":
-        perception.get().attach(sim, on_update=lambda o: mem.update_world(o, sim.time, sim))
+        perception.get().attach(sim, on_update=lambda o: monitor.on_frame(o, sim.time, sim) if mem.enabled
+                                else mem.update_world(o, sim.time, sim))
     mem.update_world(perception.perceive(sim), sim.time, sim)
     mem.start_task(command, rule_plan(command, parts))
     retries = 0
-    knocked, redos = set(), {}
+    knocked = set()
     while True:
-        if mem.enabled:
-            _recheck(sim, mem, redos, on_step)
+        if mem.enabled:  # one more look before choosing the next task (the arm is still, so one frame is enough)
+            monitor.on_frame(perception.perceive(sim), sim.time, sim, frames_needed=1)
         step = mem.next_step()
         if step is None:
             break
@@ -70,22 +74,3 @@ def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], 
     mem.finish_task("done" if len(seated) == len(parts) else "failed")
     return {"seated": seated, "failures": mem.failures, "steps": len(mem.plan), "retries": retries}
 
-
-def _recheck(sim, mem: Memory, redos: dict, on_step=None):
-    """Memory says these parts are done: are they still in their slots? If not, put them back first."""
-    obs = perception.perceive(sim)
-    mem.update_world(obs, sim.time, sim)
-    gone = [s["args"]["obj"] for s in mem.plan if s["status"] == "done" and s["skill"] == "pick_place"
-            and not perception.is_in_slot(obs, s["args"]["obj"])]
-    gone = [o for o in dict.fromkeys(gone) if redos.get(o, 0) < MAX_REDOS
-            and not any(s["status"] in ("todo", "running") and s["args"].get("obj") == o for s in mem.plan)]
-    if not gone:
-        return
-    for o in gone:
-        redos[o] = redos.get(o, 0) + 1
-    rest = [{"skill": s["skill"], "args": s["args"]} for s in mem.plan if s["status"] in ("todo", "running")]
-    redo = [{"skill": "pick_place", "args": {"obj": o, "target": SLOTS[o]}} for o in gone]
-    mem.replan(redo + rest, f"{', '.join(gone)} no longer in place: do it again")
-    for s in mem.plan:
-        if s["status"] == "todo" and s["args"].get("obj") in gone:
-            s["redo"] = redos[s["args"]["obj"]]

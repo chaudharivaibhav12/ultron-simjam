@@ -6,7 +6,11 @@ width: 320
 height: 240
 keep_rgb: false             # colour images aren't needed by sim_seg; the demo script turns this on
 rate_hz: 10                 # perception updates per simulated second when attached to the sim
-detector: sim_seg           # sim_seg (MuJoCo instance masks) | viam (a Viam vision service, e.g. YOLOv8)
+detector: yolo              # yolo (our YOLOv8n on RGB; renders at 640x480) | sim_seg (sim masks) | viam
+yolo:
+  weights: models/parts_yolov8n.pt   # made by scripts/make_yolo_data.py + scripts/train_yolo.py
+  min_confidence: 0.35
+  imgsz: 640
 viam:
   vision_service: yolo      # name of the vision service on the machine
   min_confidence: 0.4
@@ -15,3 +19,17 @@ depth_noise_m: 0.0005       # Gaussian noise on the depth image (std at 1 m, gro
 min_pixels: 12              # smaller masks are ignored
 objects: null                # null = the parts the sim lists as loose (env.LOOSE); the tools are decoration
 predict_horizons_s: [0.5, 1.0]
+
+# Where the parts were left at the end of the last session (the memory's object locations).
+# A part is only accepted the first time near here; after that the tracker follows it.
+remembered:
+  earth:
+    battery: [0.10, 0.22, 0.4325]
+    antenna: [0.22, 0.31, 0.424]
+    sensor_cube: [-0.05, 0.29, 0.435]
+    spare_wheel: [0.34, 0.27, 0.430]
+  space:
+    battery: [0.06, 0.17, 0.62]
+    antenna: [0.27, 0.03, 0.62]
+    sensor_cube: [0.20, 0.17, 0.60]
+    spare_wheel: [0.02, -0.13, 0.62]
