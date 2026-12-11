@@ -32,7 +32,7 @@ The config, in full:
 {
   "modules": [
     { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.6",
-      "env": { "ROVER_PERCEPTION": "truth" } }
+      "env": { "ROVER_PERCEPTION": "vision" } }
   ],
   "components": [
     { "name": "scene-cam", "api": "rdk:component:camera", "model": "hackathons:gravity-swap:scene-cam",
@@ -49,9 +49,12 @@ The config, in full:
 }
 ```
 
-- `ROVER_PERCEPTION=truth` makes the arm read part positions from the simulator. Without it, the
-  module tracks parts from its own RGB-D cameras ([`src/rover/perception/`](src/rover/perception/)),
-  which is accurate at rest but runs at about half real time.
+- `ROVER_PERCEPTION=vision` (also the default) makes the planner and the rescue guard see the parts
+  only through the module's own RGB-D cameras ([`src/rover/perception/`](src/rover/perception/)):
+  detection, depth and a Kalman tracker, as a real robot would. `truth` reads the simulator's exact
+  positions instead, for debugging. PASS/FAIL is always judged from the simulator's exact positions.
+- The arm always knows its own joint positions, as a real arm does from its encoders. While grasping,
+  it aims at the parts' exact positions unless you add `"perception": "vision"` to `run` (experimental).
 - The three cameras are views of the simulator: `scene-cam` is the demo view, while `top-cam` and
   `side-cam` are the ones the camera tracker uses.
 
@@ -125,15 +128,17 @@ work here, for example `{"command": "mission", "physics": "earth"}`.
 A mission takes about 70 s at real speed. If the DoCommand box gives up waiting before it finishes,
 the mission keeps running: send `{"command": "status"}` afterwards to get its result.
 
-On our machine: `MISSION PASS: 5/5 stages`, with 2 rescues (the antenna, then the spare wheel), in 67.5 s.
+On our machine, with `ROVER_PERCEPTION=truth`: `MISSION PASS: 5/5 stages`, with 2 rescues (the
+antenna, then the spare wheel), in 67.5 s.
 
-How reliable it is, in our checks with `ROVER_PERCEPTION=truth`:
+How reliable it is:
 
-| Setting | Result |
-| --- | --- |
-| Panda and UR5e, space, rescue on | 30/30 seeds pass |
-| Panda and UR5e, space, rescue off | 0/30 pass |
-| Earth and Moon | 3/3 pass |
+| Setting | Cameras (`vision`) | Exact positions (`truth`) |
+| --- | --- | --- |
+| Panda, space, rescue on | 4/4 pass (seeds 1–3 locally, seed 1 on our Viam machine) | 30/30 seeds pass |
+| Panda, space, rescue off | Fails, the antenna is lost (locally and on our Viam machine) | 0/30 pass |
+| UR5e, space, rescue on / off | Not measured | 30/30 / 0/30 |
+| Earth and Moon | Not measured | 3/3 pass |
 
 ## Run it on your own computer (no Viam needed)
 
@@ -142,7 +147,7 @@ On Linux or macOS with Python 3.10 or later (on Windows, use WSL):
 ```sh
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-export PYTHONPATH=src ROVER_PERCEPTION=truth
+export PYTHONPATH=src ROVER_PERCEPTION=vision   # or truth: about 20x faster, no cameras
 python demo.py --list                                   # robots, policies and physics on offer
 python demo.py --robot panda --physics space            # the Viam run: PASS
 python demo.py --robot panda --physics space --no-rescue  # rescue off: FAIL, the antenna is lost
@@ -162,7 +167,7 @@ python demo.py --seeds 5 --video run.mp4                # several seeds, saved a
 | `unknown resource type ... hackathons:gravity-swap:scene-cam not registered` in LOGS | The module didn't start. Version 0.0.4 crashes on start (`config.yaml` missing from the bundle): use 0.0.5 or later (0.0.6 adds `mission`). |
 | `run` seems to hang | A run takes about 30 s at real speed, and only one runs at a time, so a second `run` waits for the first. Add `"realtime": false` to go faster. |
 | `run` returns FAIL with `lost the antenna` | Expected with `"rescue": false`. With rescue on, try `"seed": 1` to get our reference run. |
-| The arm moves slowly | `ROVER_PERCEPTION=truth` is missing from the module's `env`, so it is tracking from cameras at about half real time. |
+| A run takes longer than 30 s | The camera tracker needs a fast CPU: our Viam cloud machine keeps up, but a laptop took about 47 s per run. Set `ROVER_PERCEPTION` to `truth` in the module's `env` for full speed without cameras. |
 | A cloud simulation stopped by itself | Idle cloud simulations shut down after a while. Start it again from the machine's page. |
 
 ## How it's built

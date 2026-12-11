@@ -1,7 +1,7 @@
 {
   "modules": [
     { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "0.0.6",
-      "env": { "ROVER_PERCEPTION": "truth" } }
+      "env": { "ROVER_PERCEPTION": "vision" } }
   ],
   "components": [
     { "name": "scene-cam", "api": "rdk:component:camera", "model": "hackathons:gravity-swap:scene-cam",
