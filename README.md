@@ -28,6 +28,11 @@ You need a Viam account and nothing else.
    | --- | --- | --- | --- | --- |
    | [`machine-configs/space-mpc.json`](machine-configs/space-mpc.json) (**recommended**) | space | MPC | xArm7 | 1 |
    | [`machine-configs/earth-mpc.json`](machine-configs/earth-mpc.json) | Earth | MPC | Franka Panda | 1 |
+   | [`machine-configs/space-mpc-vision.json`](machine-configs/space-mpc-vision.json) (cameras only, **SLOW**) | space | MPC | xArm7 | 1 |
+   | [`machine-configs/earth-mpc-vision.json`](machine-configs/earth-mpc-vision.json) (cameras only, **SLOW**) | Earth | MPC | Franka Panda | 1 |
+
+   The `-vision` configs see the parts only through the cameras, as a real robot would. They are honest but
+   **SLOW (ABOUT A QUARTER OF REAL SPEED) AND FAIL MORE OFTEN**, mostly when seating the battery precisely.
 
 3. Start the machine: click **Start simulation** in the app to run it in Viam's cloud, or install
    viam-server on a Linux amd64 or Apple Silicon computer as the app shows.
