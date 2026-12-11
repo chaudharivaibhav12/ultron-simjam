@@ -40,8 +40,10 @@ def throw(sim, obj, v):
         sim.data.qvel[a:a + 3] = v
 
 
-def draw(frame, states, sim, scale=2):
-    img = Image.fromarray(frame.rgb).resize((frame.rgb.shape[1] * scale, frame.rgb.shape[0] * scale))
+def draw(frame, states, sim, scale=2, rgb=None):
+    rgb = frame.rgb if rgb is None else rgb
+    scale = rgb.shape[1] / frame.rgb.shape[1] if rgb is not frame.rgb else scale
+    img = Image.fromarray(rgb) if rgb is not frame.rgb else Image.fromarray(rgb).resize((rgb.shape[1] * scale, rgb.shape[0] * scale))
     d = ImageDraw.Draw(img)
     for name, s in states.items():
         tp = sim.true_pose(name)[0]
@@ -66,6 +68,7 @@ def run_world(physics, out, seconds):
     SIM.reset(seed=1, physics=physics, robot="panda")
     SIM.step(None, n=100)
     P = perception.get()
+    P.cfg["keep_rgb"] = True
     mem = Memory()
     hist, frames, snaps = [], [], []
     P.attach(SIM, on_update=None)
@@ -90,7 +93,10 @@ def run_world(physics, out, seconds):
                      "pred": {o: s.predictions for o, s in obs.items()}, "truth": truth,
                      "status": {o: s.status for o, s in obs.items()}})
         fs = {f.cam: f for f in P.last_frames}
-        row = [draw(fs[c], obs, SIM) for c in ("top_cam", "side_cam") if c in fs]
+        # the demo view (window, Earth, mission display) + the two tracking cameras
+        ov = P.rig.capture(SIM, ["overview_cam"], with_seg=False, with_rgb=False)[0]
+        row = [draw(ov, obs, SIM, rgb=SIM.render("overview_cam", 640, 480))]
+        row += [draw(fs[c], obs, SIM) for c in ("top_cam", "side_cam") if c in fs]
         frames.append(np.concatenate(row, axis=1))
         if k in (2, steps // 3, steps - 1):
             path = os.path.join(out, f"{physics}_memory_t{SIM.time:.1f}.json")

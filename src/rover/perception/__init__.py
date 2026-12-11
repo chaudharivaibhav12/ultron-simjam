@@ -61,7 +61,7 @@ class Perception:
 
     def _reset(self, sim):
         self.model = sim.model
-        objs = [o for o in self.cfg.get("objects", LOOSE)]
+        objs = self.cfg.get("objects") or LOOSE
         self.objects = [o for o in objs if _has_body(sim.model, o)]
         cat = {o: object_catalog(sim.model, sim.data, o) for o in self.objects}
         self.half = {o: c[0] for o, c in cat.items()}
@@ -78,7 +78,8 @@ class Perception:
         if self.model is not sim.model or self.tracker is None or (self.tracker.t is not None and sim.time < self.tracker.t) \
                 or not np.allclose(self.tracker.g, sim.g_vec):
             self._reset(sim)
-        frames = self.rig.capture(sim, with_seg=self.detector.name == "sim_seg")
+        frames = self.rig.capture(sim, with_seg=self.detector.name == "sim_seg",
+                                  with_rgb=self.detector.name != "sim_seg" or self.cfg.get("keep_rgb", False))
         dets = {f.cam: [d for d in self.detector.detect(f) if d.mask.sum() >= self.cfg.get("min_pixels", 12)] for f in frames}
         self.last_frames, self.last_dets = frames, dets
         meas = localize(frames, dets, self.half, self.offset)
@@ -90,15 +91,17 @@ class Perception:
         tcp = sim.tcp_pose()[0]
         for o, tr in self.tracker.tracks.items():
             age = sim.time - tr.last_seen
+            ahead = max(0.0, sim.time - tr.t)
+            pos = self.tracker.predict(tr, ahead) if ahead > 0 else tr.pos.copy()
             status = "seen" if age < 1e-6 else ("lost" if age > 2.0 else "occluded")
-            if np.linalg.norm(tr.pos - tcp) < HELD_M:
+            if np.linalg.norm(pos - tcp) < HELD_M:
                 status = "held"
             slot = SLOTS.get(o)
-            seated = bool(slot) and np.linalg.norm(tr.pos - sim.site_pos(slot)) < SLOT_TOL_M.get(o, 0.03) and np.linalg.norm(tr.vel) < STILL_M_S
+            seated = bool(slot) and np.linalg.norm(pos - sim.site_pos(slot)) < SLOT_TOL_M.get(o, 0.03) and np.linalg.norm(tr.vel) < STILL_M_S
             preds = [{"in_s": h, "at_t": round(tr.t + h, 3), "pos": np.round(self.tracker.predict(tr, h), 4).tolist()}
                      for h in self.cfg.get("predict_horizons_s", [0.5, 1.0])]
             conf = float(np.exp(-age / 1.0)) * float(min(1.0, tr.n_seen / 3))
-            out[o] = ObjState(tr.pos.copy(), tr.vel.copy(), tr.last_seen, round(conf, 3), slot if seated else None,
+            out[o] = ObjState(pos, tr.vel.copy(), tr.last_seen, round(conf, 3), slot if seated else None,
                               status, tr.mode, dict(tr.depth), list(tr.cams), preds)
         return out
 
@@ -141,8 +144,14 @@ def get() -> Perception:
 
 
 def perceive(sim) -> dict[str, ObjState]:
+    """Fresh camera update, unless the last one is younger than 1/rate_hz of sim time: then the
+    tracks are extrapolated (cameras run at rate_hz, callers may ask far more often)."""
     if MODE == "truth":
         return _truth(sim)
+    t = _P.tracker.t if _P.tracker is not None else None
+    period = 1.0 / float(_P.cfg.get("rate_hz", 10))
+    if t is not None and _P.model is sim.model and 0 <= sim.time - t < period and np.allclose(_P.tracker.g, sim.g_vec):
+        return _P.states(sim)
     return _P.update(sim)
 
 

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import mujoco
 import numpy as np
 
-SIGMA_ACC = 3.0      # m/s^2, how hard things can be pushed around (arm, contacts)
+SIGMA_ACC = 1.0      # m/s^2, how hard things can be pushed around (lower = smoother velocity)
 SIGMA_MEAS = 0.004   # m, fused position noise
 LOST_AFTER_S = 2.0
 COAST_S = 0.3        # s of unseen motion we extrapolate before freezing the last estimate

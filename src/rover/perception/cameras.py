@@ -12,7 +12,7 @@ import numpy as np
 class Frame:
     cam: str
     t: float
-    rgb: np.ndarray          # HxWx3 uint8
+    rgb: np.ndarray | None   # HxWx3 uint8 (only when keep_rgb or a detector needs it)
     depth: np.ndarray        # HxW float32, metres along the optical axis
     seg: np.ndarray | None   # HxW int32 body id per pixel (-1 = background); sim only
     K: np.ndarray            # 3x3 intrinsics
@@ -72,20 +72,31 @@ class CameraRig:
                 pass
         return names
 
-    def capture(self, sim, cams: list[str] | None = None, with_seg: bool = True) -> list[Frame]:
+    @staticmethod
+    def _cheap(r):
+        """Perception renders don't need shadows, reflections or the sky (much faster on CPU)."""
+        for f in (mujoco.mjtRndFlag.mjRND_SHADOW, mujoco.mjtRndFlag.mjRND_REFLECTION, mujoco.mjtRndFlag.mjRND_SKYBOX):
+            r.scene.flags[f] = 0
+
+    def capture(self, sim, cams: list[str] | None = None, with_seg: bool = True, with_rgb: bool | None = None) -> list[Frame]:
+        with_rgb = self.cfg.get("keep_rgb", False) if with_rgb is None else with_rgb
         out = []
         with sim.lock:
             m, d = sim.model, sim.data
             self._ensure(m)
             for c in cams or self.cameras(m):
                 cid = m.camera(c).id
-                self._r.update_scene(d, camera=c)
-                rgb = self._r.render().copy()
+                rgb = None
+                if with_rgb:
+                    self._r.update_scene(d, camera=c)
+                    rgb = self._r.render().copy()
                 self._rd.update_scene(d, camera=c)
+                self._cheap(self._rd)
                 depth = self._rd.render().astype(np.float32).copy()
                 seg = None
                 if with_seg:
                     self._rs.update_scene(d, camera=c)
+                    self._cheap(self._rs)
                     s = self._rs.render()
                     geom = np.where(s[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM), s[..., 0], -1)
                     seg = np.where(geom >= 0, m.geom_bodyid[np.clip(geom, 0, None)], -1).astype(np.int32)
