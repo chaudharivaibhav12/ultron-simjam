@@ -12,6 +12,7 @@ from rover import perception
 
 OUT_FRAMES = 3   # camera frames in a row a part must be seen out of its slot before its task reopens
 MAX_REDOS = 2    # how many times one part's task may be reopened
+LIVE_FILE = "out/live_memory.json"  # memory, rewritten every second while the mission runs
 
 
 class SceneMonitor:
@@ -20,10 +21,14 @@ class SceneMonitor:
         self.on_reopen = on_reopen            # called as on_reopen(step, message), to show it in the mission log
         self.out_count: dict[str, int] = {}   # part -> frames in a row seen out of its slot
         self.redos: dict[str, int] = {}       # part -> times its task was reopened
+        self.saved_at = -1.0                  # sim time memory was last written to LIVE_FILE
 
     def on_frame(self, obs: dict, t: float, sim=None, frames_needed: int = OUT_FRAMES):
         """Call with each new perception result. Updates memory's world, then checks every done task."""
         self.mem.update_world(obs, t, sim)
+        if t - self.saved_at >= 1.0:          # write memory to disk once a second, to watch it change live
+            self.mem.save(LIVE_FILE)
+            self.saved_at = t
         for step in self.done_place_steps():
             part = step["args"]["obj"]
             seen = part in obs and obs[part].status == "seen"
