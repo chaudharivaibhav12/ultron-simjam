@@ -10,6 +10,8 @@ if ! $PYTHON -m pip install pyinstaller -Uqq; then
     exit 1
 fi
 
-$PYTHON -m PyInstaller --onefile --collect-all viam --hidden-import="googleapiclient" src/main.py
+$PYTHON -m PyInstaller --onefile --paths src --collect-all viam --collect-all mujoco --collect-all robot_descriptions \
+    --collect-submodules rover --hidden-import="googleapiclient" \
+    --add-data "assets:assets" --add-data "src/rover/robots:rover/robots" src/main.py
 
 tar -czvf dist/archive.tar.gz meta.json ./dist/main

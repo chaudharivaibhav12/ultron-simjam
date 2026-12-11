@@ -1,0 +1,37 @@
+<!-- PLACEHOLDER scene for Stream A to replace. Keep these names: the code looks them up.
+     Robot is attached at site robot_base by src/rover/robots. Loose parts need a freejoint. -->
+<mujoco model="rover_bench">
+  <option timestep="0.002" density="0" viscosity="0" integrator="implicitfast" cone="elliptic" impratio="10"/>
+  <visual><global offwidth="1280" offheight="720"/></visual>
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1=".25 .27 .3" rgb2=".2 .22 .25" width="300" height="300"/>
+    <material name="grid" texture="grid" texrepeat="6 6"/>
+  </asset>
+  <worldbody>
+    <light pos="0 0 2.5" dir="0 0 -1" diffuse=".8 .8 .8"/>
+    <geom name="floor" type="plane" size="3 3 .1" material="grid"/>
+    <body name="workbench" pos="0.45 0 0.2">
+      <geom type="box" size="0.5 0.4 0.2" rgba=".55 .5 .45 1"/>
+    </body>
+    <site name="robot_base" pos="0 0 0.40"/>
+    <body name="rover" pos="0.55 0.15 0.46">
+      <geom type="box" size="0.15 0.10 0.06" rgba=".85 .55 .15 1"/>
+      <site name="slot_battery" pos="-0.06 0 0.075" size="0.01" rgba="0 1 0 .4"/>
+      <site name="slot_antenna" pos="0.0 0 0.075" size="0.01" rgba="0 1 0 .4"/>
+      <site name="slot_sensor"  pos="0.06 0 0.075" size="0.01" rgba="0 1 0 .4"/>
+      <site name="slot_wheel"   pos="0.10 -0.05 0.075" size="0.01" rgba="0 1 0 .4"/>
+    </body>
+    <body name="tool_tray" pos="0.45 -0.22 0.41">
+      <geom type="box" size="0.12 0.08 0.01" rgba=".3 .3 .35 1"/>
+      <site name="tray" pos="0 0 0.02" size="0.01"/>
+    </body>
+    <body name="battery" pos="0.38 -0.25 0.44"><freejoint/>
+      <geom type="box" size="0.03 0.0175 0.0125" mass="0.12" friction="1.5 0.05 0.001" condim="4" rgba=".1 .4 .9 1"/></body>
+    <body name="antenna" pos="0.45 -0.25 0.46"><freejoint/>
+      <geom type="cylinder" size="0.004 0.04" mass="0.02" friction="1.5 0.05 0.001" condim="4" rgba=".8 .8 .8 1"/></body>
+    <body name="sensor_cube" pos="0.50 -0.19 0.44"><freejoint/>
+      <geom type="box" size="0.015 0.015 0.015" mass="0.05" friction="1.5 0.05 0.001" condim="4" rgba=".9 .2 .2 1"/></body>
+    <body name="spare_wheel" pos="0.40 -0.18 0.43" quat="0.7071 0.7071 0 0"><freejoint/>
+      <geom type="cylinder" size="0.025 0.01" mass="0.08" friction="1.5 0.05 0.001" condim="4" rgba=".15 .15 .15 1"/></body>
+  </worldbody>
+</mujoco>

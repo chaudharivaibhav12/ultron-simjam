@@ -35,3 +35,4 @@ dist/
 *.env
 .env*
 viam.json
+MUJOCO_LOG.TXT

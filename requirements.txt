@@ -1,2 +1,7 @@
 viam-sdk==0.86.0
 typing-extensions
+mujoco>=3.3
+numpy
+pyyaml
+pillow
+robot_descriptions

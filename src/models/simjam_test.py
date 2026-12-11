@@ -1,20 +1,18 @@
-"""The simjam-test service: reset the scene, run the task once, report the result.
+"""The simjam-test service: reset the scene, run the repair once, report PASS/FAIL.
 
-Judges and the Sim Jam check script send this service three DoCommands:
-
-    {"command": "reset"}   -> {"reset": true}
-    {"command": "run"}     -> {"passed": true, "summary": "<one line>", "metrics": {...}}
-    {"command": "status"}  -> the last run's result
-
-Write your task in `run_task`, and anything your scene needs before a run in
-`reset`. Add attributes and dependencies as your scene needs them.
+Attributes (all optional) choose robot, policy and physics; any of them can be overridden per run:
+    {"command": "run"}
+    {"command": "run", "robot": "ur5e", "physics": "earth"}
+    {"command": "run", "grid": true}          # every robot x physics in "grid_robots"/"grid_physics"
 """
 
+import asyncio
+import os
+import sys
 import time
 from typing import ClassVar, Mapping, Optional, Sequence, Tuple
 
 from typing_extensions import Self
-from viam.components.generic import Generic as GenericComponent
 from viam.logging import getLogger
 from viam.proto.app.robot import ComponentConfig
 from viam.proto.common import ResourceName
@@ -24,14 +22,19 @@ from viam.resource.types import Model, ModelFamily
 from viam.services.generic import Generic
 from viam.utils import ValueTypes, struct_to_dict
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from rover import robots, skills  # noqa: E402
+from rover.runner import DEFAULTS, run_episode, run_grid  # noqa: E402
+from rover.sim.env import SIM  # noqa: E402
+
 LOGGER = getLogger(__name__)
+KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "command")
 
 
 class SimJamTest(Generic, EasyResource):
-    # The middle part is your module's name. scripts/rename.py sets it here, in meta.json and in the machine configs.
     MODEL: ClassVar[Model] = Model(ModelFamily("hackathons", "gravity-swap"), "simjam-test")
 
-    world: GenericComponent
+    cfg: dict = {}
     last_result: Optional[dict] = None
 
     @classmethod
@@ -42,44 +45,40 @@ class SimJamTest(Generic, EasyResource):
 
     @classmethod
     def validate_config(cls, config: ComponentConfig) -> Tuple[Sequence[str], Sequence[str]]:
-        """Check the attributes and return the names of the resources this service depends on.
-
-        viam-server starts the required dependencies first and passes them to
-        `new` and `reconfigure`. TODO: add your arm, gripper, camera, ...
-        """
-        attrs = struct_to_dict(config.attributes)
-        world = str(attrs.get("world", "sim-world"))
-        return [world], []
+        a = struct_to_dict(config.attributes)
+        if "robot" in a and a["robot"] not in robots.available():
+            raise ValueError(f"robot must be one of {robots.available()}")
+        if "policy" in a and a["policy"] not in skills.POLICIES:
+            raise ValueError(f"policy must be one of {skills.POLICIES}")
+        if "physics" in a and a["physics"] not in ("earth", "moon", "space"):
+            raise ValueError("physics must be earth, moon or space")
+        return [], []
 
     def reconfigure(self, config: ComponentConfig, dependencies: Mapping[ResourceName, ResourceBase]) -> None:
-        attrs = struct_to_dict(config.attributes)
-        world = str(attrs.get("world", "sim-world"))
-        self.world = dependencies[GenericComponent.get_resource_name(world)]
-        # TODO: read your other attributes and dependencies here.
+        a = struct_to_dict(config.attributes)
+        self.cfg = {**DEFAULTS, **{k: a[k] for k in KEYS if k in a}}
+        self.grid_robots = list(a.get("grid_robots", robots.available()))
+        self.grid_physics = list(a.get("grid_physics", ["earth", "space"]))
 
     async def reset(self) -> dict:
-        """Put the scene back to its starting state."""
-        # The world's own reset sends arms home and props back to their spawn poses.
-        await self.world.do_command({"command": "reset"})
+        c = self.cfg
+        await asyncio.to_thread(SIM.reset, int(c["seed"]), c["physics"], c["robot"])
         self.last_result = None
-        # TODO: anything else your scene needs before a run.
         return {"reset": True}
 
-    async def run_task(self) -> dict:
-        """Your task: drive the robot once, then decide whether it passed.
+    async def run_task(self, overrides: dict) -> dict:
+        c = {**self.cfg, **{k: overrides[k] for k in KEYS if k in overrides}}
+        if overrides.get("grid"):
+            return await asyncio.to_thread(run_grid, self.grid_robots, self.grid_physics,
+                                           **{k: v for k, v in c.items() if k not in ("robot", "physics")})
+        r = await asyncio.to_thread(run_episode, **c)
+        r.pop("config", None)
+        return r
 
-        Return {"passed": bool, "summary": "<one line>", "metrics": {...}}.
-        `run` adds the run time to metrics, so you don't need to time it.
-        As shipped it moves nothing.
-        """
-        # TODO: drive the robot, then measure the result.
-        return {"passed": False, "summary": "TODO: write your task in run_task", "metrics": {}}
-
-    async def run(self) -> dict:
-        """Run the task once, time it, and keep the result for `status`."""
+    async def run(self, overrides: dict) -> dict:
         start = time.monotonic()
         try:
-            result = await self.run_task()
+            result = await self.run_task(overrides)
         except Exception as e:
             LOGGER.exception("run_task failed")
             result = {"passed": False, "summary": f"run_task raised {type(e).__name__}: {e}", "metrics": {}}
@@ -88,21 +87,14 @@ class SimJamTest(Generic, EasyResource):
         return result
 
     async def status(self) -> dict:
-        """The result of the last run."""
         return self.last_result or {"passed": None, "summary": "no run yet", "metrics": {}}
 
-    async def do_command(
-        self,
-        command: Mapping[str, ValueTypes],
-        *,
-        timeout: Optional[float] = None,
-        **kwargs,
-    ) -> Mapping[str, ValueTypes]:
+    async def do_command(self, command: Mapping[str, ValueTypes], *, timeout: Optional[float] = None, **kwargs):
         cmd = command.get("command")
         if cmd == "reset":
             return await self.reset()
         if cmd == "run":
-            return await self.run()
+            return await self.run(dict(command))
         if cmd == "status":
             return await self.status()
         raise ValueError(f"Unknown command {cmd!r}. Use reset, run or status.")

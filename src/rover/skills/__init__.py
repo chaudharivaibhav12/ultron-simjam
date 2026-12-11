@@ -1,0 +1,39 @@
+"""Stream B. Skills, grouped by POLICY. Every policy offers the same 5 skills with the same
+signature, so robots and policies swap freely:
+
+    def skill(sim, world, **args) -> SkillResult
+
+Policies:
+    fake      teleports parts into place; lets the brain + module run end to end before IK works
+    scripted  damped-least-squares IK on any robot YAML (the default, the judged run)
+    octo      pretrained policy slot (stretch); same interface
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass
+class SkillResult:
+    ok: bool                 # the skill thinks it finished
+    reason: str              # "done", "lost_grip", "target_moved", "timeout", "ik_fail", "not_implemented"
+    duration_s: float = 0.0
+    touched: list[str] = field(default_factory=list)
+
+
+SKILL_NAMES = ["pick_place", "catch_midair", "screw", "open_lid", "close_lid"]
+
+
+def get(policy: str) -> dict:
+    if policy == "fake":
+        from rover.skills import fake as m
+    elif policy == "scripted":
+        from rover.skills import scripted as m
+    elif policy == "octo":
+        from rover.skills import octo as m
+    else:
+        raise ValueError(f"unknown policy {policy!r}; choose fake, scripted or octo")
+    return {n: getattr(m, n) for n in SKILL_NAMES}
+
+
+POLICIES = ["fake", "scripted", "octo"]

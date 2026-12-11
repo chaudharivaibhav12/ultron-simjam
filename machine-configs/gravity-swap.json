@@ -1,0 +1,14 @@
+{
+  "modules": [
+    { "type": "registry", "name": "hackathons_gravity-swap", "module_id": "hackathons:gravity-swap", "version": "latest" }
+  ],
+  "components": [
+    { "name": "scene-cam", "api": "rdk:component:camera", "model": "hackathons:gravity-swap:scene-cam",
+      "attributes": { "camera": "overview_cam", "width": 640, "height": 480 } }
+  ],
+  "services": [
+    { "name": "simjam-test", "api": "rdk:service:generic", "model": "hackathons:gravity-swap:simjam-test",
+      "attributes": { "robot": "panda", "policy": "scripted", "physics": "space", "jolt": false, "seed": 1,
+                      "grid_robots": ["panda", "ur5e"], "grid_physics": ["earth", "space"] } }
+  ]
+}

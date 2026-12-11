@@ -1,0 +1,13 @@
+# Universal Robots UR5e + Robotiq 2F-85, both from MuJoCo Menagerie
+name: ur5e
+description: robot_descriptions.ur5e_mj_description
+gripper: robot_descriptions.robotiq_2f85_mj_description
+gripper_mount_site: attachment_site
+tcp_site: gripper/pinch     # site inside the 2F-85
+arm_joints: [shoulder_pan_joint, shoulder_lift_joint, elbow_joint, wrist_1_joint, wrist_2_joint, wrist_3_joint]
+arm_actuators: [shoulder_pan, shoulder_lift, elbow, wrist_1, wrist_2, wrist_3]
+gripper_actuator: gripper/fingers_actuator
+gripper_open: 0
+gripper_closed: 255
+home_rad: [0, -1.5708, 1.5708, -1.5708, -1.5708, 0]
+base_pos_m: [0, 0, 0]
