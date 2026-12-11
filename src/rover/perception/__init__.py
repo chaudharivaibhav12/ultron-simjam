@@ -116,6 +116,8 @@ class Perception:
         dets = {f.cam: [d for d in self.detector.detect(f) if d.mask.sum() >= self.cfg.get("min_pixels", 12)] for f in frames}
         self.last_frames, self.last_dets = frames, dets
         meas = localize(frames, dets, self.half, self.offset)
+        if self.attached and gripper_opening(sim) > 0.6:   # the hand opened: it let go
+            self.attached.clear()
         p, R = _tcp(sim)
         for o, (off, rel) in self.attached.items():   # a held part moves with the hand; cameras barely see it
             meas[o] = {**meas.get(o, {"depth": {}, "cams": []}), "pos": p + R @ off, "axes": None if rel is None else R @ rel}
@@ -172,6 +174,18 @@ def _tcp(sim):
     import mujoco
     mujoco.mju_quat2Mat(R, q)
     return p, R.reshape(3, 3)
+
+
+def gripper_opening(sim) -> float:
+    """0 = fully closed, 1 = fully open, from the gripper's own finger encoder."""
+    m = sim.model
+    for j in range(m.njnt):
+        n = m.joint(j).name
+        if n.startswith("robot/") and ("finger_joint1" in n or "left_driver_joint" in n):
+            lo, hi = m.jnt_range[j]
+            closed = hi if sim.robot.gripper_closed > sim.robot.gripper_open else lo
+            return float(abs(sim.data.qpos[m.jnt_qposadr[j]] - closed) / (hi - lo))
+    return 1.0
 
 
 def _has_body(m, name):

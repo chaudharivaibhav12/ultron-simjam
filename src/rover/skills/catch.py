@@ -102,29 +102,12 @@ class Arm:
             self.tick()
 
 
-def _finger(sim):
-    """(joint qpos address, fully-closed value, range) of the gripper's first finger joint."""
-    m = sim.model
-    for j in range(m.njnt):
-        n = m.joint(j).name
-        if n.startswith("robot/") and ("finger_joint1" in n or "left_driver_joint" in n):
-            lo, hi = m.jnt_range[j]
-            closed = hi if sim.robot.gripper_closed > sim.robot.gripper_open else lo
-            return m.jnt_qposadr[j], closed, hi - lo
-    return None
-
-
 def held(sim, obj) -> bool:
     """Gripper encoder: closed command but the fingers stopped early, so something is between
     them; and perception puts obj at the hand. (No contact or pose reads from the simulator.)"""
-    f = _finger(sim)
-    if f is None:
-        return False
-    adr, closed, span = f
-    gap = abs(float(sim.data.qpos[adr]) - closed)   # the robot's own joint encoder
     s = perception.see(sim, obj)
     near = s is not None and np.linalg.norm(s[0] - sim.tcp_pose()[0]) < 0.05
-    return gap > 0.1 * span and near
+    return perception.gripper_opening(sim) > 0.04 and near   # even the 8 mm antenna keeps the fingers that far apart
 
 
 def _see(sim, obj):
