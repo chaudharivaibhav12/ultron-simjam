@@ -52,7 +52,9 @@ class Sim:
         self.on_step = None     # called every 20 ms of simulated time, e.g. to record video
 
     # ---------- lifecycle ----------
-    def reset(self, seed: int = 0, physics: str = "earth", robot: str = "panda", effects: dict | None = None):
+    def reset(self, seed: int = 0, physics: str = "earth", robot: str = "panda", effects: dict | None = None,
+              randomize: bool = False):
+        """randomize: move every part a few cm from its usual spot and turn it, differently for each seed."""
         with self.lock:
             if self.robot is None or self.robot.name != robot:
                 ensure_scene()
@@ -60,6 +62,7 @@ class Sim:
                 new = robots.load(robot)
                 robots.attach(spec, new)
                 _add_planner_sensors(spec)
+                _add_docks(spec)
                 self.model = spec.compile()
                 self.robot = new
             self.data = mujoco.MjData(self.model)
@@ -84,8 +87,18 @@ class Sim:
                 pos, quat = scene.START[physics][name]
                 adr = self.model.joint(f"{name}_free").qposadr[0]
                 jitter = self.rng.uniform(-0.02, 0.02, 2) if name == "battery" else (0, 0)
-                self.data.qpos[adr:adr + 3] = np.array(pos) + [*jitter, 0]
-                self.data.qpos[adr + 3:adr + 7] = np.array(quat) / np.linalg.norm(quat)
+                quat = np.array(quat, float) / np.linalg.norm(quat)
+                shift = np.array([*jitter, 0.0])
+                if randomize and name in scene.PARTS:
+                    shift = np.r_[self.rng.uniform(-0.03, 0.03, 2), self.rng.uniform(-0.03, 0.03) if physics == "space" else 0.0]
+                    spin = np.zeros(4)
+                    axis = self.rng.normal(size=3) if physics == "space" else np.array([0.0, 0.0, 1.0])
+                    mujoco.mju_axisAngle2Quat(spin, axis / np.linalg.norm(axis), self.rng.uniform(-np.pi, np.pi) if physics == "space" else self.rng.uniform(-0.6, 0.6))
+                    turned = np.zeros(4)
+                    mujoco.mju_mulQuat(turned, spin, quat)
+                    quat = turned
+                self.data.qpos[adr:adr + 3] = np.array(pos) + shift
+                self.data.qpos[adr + 3:adr + 7] = quat
             self.hud = {"task": "Replace the rover's battery"}
             self.set_state("BROKEN", "Ready")
             mujoco.mj_forward(self.model, self.data)
@@ -152,6 +165,26 @@ class Sim:
             self.model.eq_data[eq, 6:10] = (1, 0, 0, 0) if abs(q[0]) > abs(q[3]) else (0, 0, 0, 1)
             self.data.eq_active[eq] = 1
         return ok
+
+    def dock(self, obj: str, tol: float = 0.03) -> bool:
+        """The rover's dock (a magnet, like the battery's) holds a part where it was set down, if it is near its spot."""
+        if obj == "battery":
+            return self.latch_battery()
+        if np.linalg.norm(self.exact_pose(obj)[0] - self.site_pos(SLOTS[obj])) > tol:
+            return False
+        with self.lock:
+            eq = self.model.equality(f"eq_{obj}").id
+            r, b = self.data.body("rover"), self.data.body(obj)
+            R = r.xmat.reshape(3, 3)
+            inv, rel = np.zeros(4), np.zeros(4)
+            mujoco.mju_negQuat(inv, r.xquat)
+            mujoco.mju_mulQuat(rel, inv, b.xquat)
+            self.model.eq_data[eq, 0:3] = 0
+            self.model.eq_data[eq, 3:6] = R.T @ (b.xpos - r.xpos)
+            self.model.eq_data[eq, 6:10] = rel
+            self.model.eq_data[eq, 10] = 1
+            self.data.eq_active[eq] = 1
+        return True
 
     def set_state(self, state: str | None = None, step: str | None = None):
         """Update the mission display and the rover's status light."""
@@ -271,6 +304,14 @@ def _has_camera(m, c):
 
 # One shared Sim per process: the simjam-test service and the scene camera both use it.
 SIM = Sim()
+
+
+def _add_docks(spec):
+    """An inactive weld per loose part (not the battery, which the scene already has), switched on by Sim.dock()."""
+    for obj in SLOTS:
+        if obj != "battery":
+            spec.add_equality(name=f"eq_{obj}", type=mujoco.mjtEq.mjEQ_WELD, objtype=mujoco.mjtObj.mjOBJ_BODY,
+                              name1="rover", name2=obj, active=False)
 
 
 def _add_planner_sensors(spec):

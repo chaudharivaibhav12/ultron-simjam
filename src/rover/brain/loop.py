@@ -16,7 +16,8 @@ def rule_plan(command: str, parts: list[str]) -> list[dict]:
     return steps
 
 
-def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], jolt: float = 0.0) -> dict:
+def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], jolt: float = 0.0, on_step=None) -> dict:
+    """on_step(step, ok, reason): called once each step is finished for good (after any retries)."""
     # Track objects continuously while skills run, and keep memory up to date.
     if perception.MODE == "vision":
         perception.get().attach(sim, on_update=lambda o: mem.update_world(o, sim.time, sim))
@@ -37,12 +38,16 @@ def run_command(command: str, sim, skills: dict, mem: Memory, parts: list[str], 
         ok = res.ok and (obj is None or perception.is_in_slot(obs, obj))
         if ok:
             mem.mark(step, "done")
+            if on_step:
+                on_step(step, True, "done")
         elif retries < MAX_RETRIES and mem.enabled:
             retries += 1
             mem.failures.append({"step": step["skill"], "obj": obj, "reason": res.reason})
         else:
             mem.mark(step, "failed", res.reason if not res.ok else "not_in_slot")
             mem.failures.append({"step": step["skill"], "obj": obj, "reason": res.reason})
+            if on_step:
+                on_step(step, False, res.reason if not res.ok else "not_in_slot")
     obs = perception.perceive(sim)
     mem.update_world(obs, sim.time, sim)
     seated = [o for o in parts if perception.is_in_slot(obs, o)]

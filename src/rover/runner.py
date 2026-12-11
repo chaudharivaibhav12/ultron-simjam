@@ -23,12 +23,20 @@ DEFAULTS = {
     "rescue": True,
     "perception": "truth",  # truth: the simulator's exact poses; vision: estimated from top_cam + side_cam  # space only: rescue objects about to drift out of reach
     "command": "Replace the rover's battery",
+    "randomize": False,  # move and turn every part a little, differently for each seed
 }
+
+# the long-horizon mission: fix the rover, then put the loose parts back, keeping everything in reach throughout
+MISSION_PARTS = {"space": ["battery", "sensor_cube", "antenna"], "earth": ["battery", "sensor_cube", "spare_wheel"],
+                 "moon": ["battery", "sensor_cube", "spare_wheel"]}
+STAGE_NAMES = {"battery": "Replace the battery", "sensor_cube": "Put the sensor cube back",
+               "antenna": "Put the antenna back", "spare_wheel": "Put the spare wheel back"}
 
 WATCH_S = 30.0  # a space run lasts at least this long, so drifting objects have time to escape
 
 
-def run_episode(**overrides) -> dict:
+def run_episode(on_stage=None, **overrides) -> dict:
+    """on_stage(stage): called as each stage of the task finishes, with its PASS/FAIL judged from the simulator's truth."""
     c = {**DEFAULTS, **{k: v for k, v in overrides.items() if v is not None}}
     t0 = time.monotonic()
     parts = list(c["parts"])
@@ -37,7 +45,7 @@ def run_episode(**overrides) -> dict:
     jolt = JOLT_M_S if c["jolt"] is True else float(c["jolt"])
     if not 0 <= jolt <= 2:
         raise ValueError("jolt must be between 0 and 2 m/s")
-    SIM.reset(seed=int(c["seed"]), physics=c["physics"], robot=c["robot"])
+    SIM.reset(seed=int(c["seed"]), physics=c["physics"], robot=c["robot"], randomize=bool(c["randomize"]))
     SIM.hud["task"] = c["command"]
     if c["perception"] == "vision":
         from rover.perception.vision import VisionTracker
@@ -47,7 +55,22 @@ def run_episode(**overrides) -> dict:
     SIM.step(None, n=200)
     guard = SIM.guard = Guard(SIM, bool(c["rescue"])) if c["physics"] == "space" else None
     began = SIM.time
-    out = run_command(c["command"], SIM, skill_registry.get(c["policy"]), Memory(bool(c["memory"])), parts, jolt)
+    stages = []
+
+    def finished(step, ok, reason):
+        obj = step["args"].get("obj")
+        if obj is None:
+            return
+        passed = _truly_seated(obj)
+        stage = {"stage": STAGE_NAMES.get(obj, obj), "obj": obj, "passed": passed, "t": round(SIM.time - began, 1),
+                 "reason": "seated" if passed else (reason if reason != "done" else "not_seated")}
+        if guard:
+            stage["lost_so_far"] = sorted(guard.lost)
+            stage["rescues_so_far"] = guard.rescues
+        stages.append(stage)
+        if on_stage:
+            on_stage(stage)
+    out = run_command(c["command"], SIM, skill_registry.get(c["policy"]), Memory(bool(c["memory"])), parts, jolt, on_step=finished)
     # the referee: seated or not is judged from the simulator's truth, never from the robot's cameras
     out["seated"] = [o for o in parts if _truly_seated(o)]
     n, total = len(out["seated"]), len(parts)
@@ -56,7 +79,22 @@ def run_episode(**overrides) -> dict:
             SIM.set_state("REPAIRED", "Watching for drifting parts")
         guard.watch(max(3.0, WATCH_S - (SIM.time - began)))
         out["lost"] = sorted(guard.lost)
+        out["seated"] = [o for o in parts if _truly_seated(o)]  # judged again: something may have knocked a part out
+        n = len(out["seated"])
     lost = out.get("lost", [])
+    if guard:
+        keep = {"stage": "Keep every part within reach", "obj": None, "passed": not lost, "t": round(SIM.time - began, 1),
+                "reason": f"lost the {', '.join(lost)}" if lost else f"nothing lost ({guard.rescues} rescues)"}
+        stages.append(keep)
+        if on_stage:
+            on_stage(keep)
+    if len(parts) > 1 or guard:
+        moved = [o for o in parts if o not in out["seated"]]
+        final = {"stage": "Everything still in place at the end", "obj": None, "passed": not moved, "t": round(SIM.time - began, 1),
+                 "reason": f"{', '.join(moved)} not in place" if moved else f"{n}/{total} parts in place"}
+        stages.append(final)
+        if on_stage:
+            on_stage(final)
     passed = n == total and not lost
     if passed:
         SIM.set_state("REPAIRED", "Rover repaired")
@@ -69,9 +107,18 @@ def run_episode(**overrides) -> dict:
         "summary": f"{'PASS' if passed else 'FAIL'} {tag}: {n}/{total} parts seated" + (f", {len(lost)} lost" if guard else ""),
         "metrics": {"seated": n, "total": total, "battery_error_mm": round(SIM.slot_error()[0] * 1000, 1), "retries": out["retries"], "lost": lost, "rescues": guard.rescues if guard else 0, "sim_time_s": round(SIM.time, 1),
                     "wall_s": round(time.monotonic() - t0, 1), "failures": out["failures"][:5],
-                    "events": guard.events[:20] if guard else []},
+                    "events": guard.events[:20] if guard else [], "stages": stages},
         "config": c,
     }
+
+
+def run_mission(on_stage=None, **overrides) -> dict:
+    """The long-horizon mission: replace the battery, put the loose parts back, and (in space) lose nothing."""
+    physics = overrides.get("physics") or DEFAULTS["physics"]
+    overrides.setdefault("command", "Fix the rover: replace the battery, then put the loose parts back")
+    if not overrides.get("parts"):
+        overrides["parts"] = MISSION_PARTS.get(physics, MISSION_PARTS["earth"])
+    return run_episode(on_stage=on_stage, **overrides)
 
 
 def _truly_seated(obj: str) -> bool:

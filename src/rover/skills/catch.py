@@ -132,6 +132,7 @@ def _grab(arm, obj, jolt) -> tuple[bool, bool]:
     arm.rot = arm.home_rot
     _turn(arm, obj)
     offset, steady, jolt_at, drifting = 0.11, 0, None, False
+    stall, last = 0, arm.pos
     base = sim.site_pos("robot_base")
     arm.grip = 0.0
     end = sim.time + 12
@@ -154,6 +155,12 @@ def _grab(arm, obj, jolt) -> tuple[bool, bool]:
                 sim.guard.committed = True
         elif offset == 0 and err < 0.006:
             break
+        elif offset == 0 and err < 0.02 and not drifting:
+            # a thin part lying on a surface: the fingers touch down before the hand reaches its middle
+            stall = stall + 1 if np.linalg.norm(arm.pos - last) < 0.0005 else 0
+            if stall > 15:
+                break
+        last = arm.pos
         if sim.time > end or np.linalg.norm(p - base) > 1.0:
             raise Fail("out_of_reach")
         arm.toward(goal, vmax=0.5, feed=vel)
@@ -191,11 +198,11 @@ def catch(sim, obj, jolt=0.0, time_limit=60, arm=None) -> SkillResult:
         return SkillResult(False, str(e), sim.time - start, [obj])
 
 
-def _grip_offset(sim, arm, samples: int = 6) -> np.ndarray:
-    """Gripper position minus battery position, averaged over a few camera frames."""
+def _grip_offset(sim, arm, samples: int = 6, obj: str = "battery") -> np.ndarray:
+    """Gripper position minus the part's position, averaged over a few camera frames."""
     offs = []
     for _ in range(samples):
-        offs.append(arm.pos - sim.true_pose("battery")[0])
+        offs.append(arm.pos - sim.true_pose(obj)[0])
         arm.wait(0.1)
     return np.median(offs, axis=0)
 
@@ -248,3 +255,49 @@ def replace_battery(sim, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> Sk
         return SkillResult(True, "done", sim.time - start, ["battery"])
     except Fail as e:
         return SkillResult(False, str(e), sim.time - start, ["battery"])
+
+
+def stow_part(sim, obj, jolt=0.0, time_limit=60, arm=None, grabbed=False) -> SkillResult:
+    """Catch a loose part (antenna, sensor cube, spare wheel), carry it to its spot on the rover and let go there.
+    Unlike the battery there is no latch: the part has to stay put on its own, so the arm stops dead before releasing."""
+    from rover.sim.env import SLOTS
+    start = sim.time
+    name = obj.replace("_", " ")
+    arm = arm or Arm(sim, time_limit)
+    if not grabbed:
+        got = catch(sim, obj, jolt, arm=arm)
+        if not got.ok:
+            return got
+    if sim.guard:
+        sim.guard.holding = obj
+    slot = sim.site_pos(SLOTS[obj])
+    try:
+        arm.wait(0.1)
+        here = arm.pos
+        arm.go([here[0], here[1], max(here[2], slot[2] + 0.12)], tol=0.02, vmax=0.35)
+        sim.set_state("REPAIRING", f"Carrying the {name} to the rover")
+        hold = _grip_offset(sim, arm, obj=obj)
+        arm.go(slot + hold + [0, 0, 0.12], tol=0.01, vmax=0.4)
+        arm.go(slot + hold + [0, 0, 0.03], tol=0.006, vmax=0.3)
+        if not held(sim, obj):
+            raise Fail("lost_grip")
+        sim.set_state("REPAIRING", f"Placing the {name}")
+        end = sim.time + 5
+        while np.linalg.norm(arm.pos - hold - slot - [0, 0, 0.005]) > 0.004 and sim.time < end:
+            arm.toward(slot + hold + [0, 0, 0.005], vmax=0.08)
+        arm.wait(0.4)  # stop dead, so the part isn't flung when the fingers open
+        sim.dock(obj)  # the dock's magnet takes it, if it is close enough to its spot
+        if sim.guard:
+            sim.guard.holding = None
+        for k in range(60):  # open slowly, so the fingers don't flick it
+            arm.grip = 1.0 - (k + 1) / 60
+            arm.tick()
+        arm.wait(0.3)
+        arm.go(arm.pos + [0, 0, 0.12], tol=0.03, vmax=0.15)
+        arm.wait(0.5)
+        if np.linalg.norm(sim.true_pose(obj)[0] - slot) > 0.03:
+            raise Fail("not_placed")
+        sim.set_state("REPAIRING", f"{name.capitalize()} in place")
+        return SkillResult(True, "done", sim.time - start, [obj])
+    except Fail as e:
+        return SkillResult(False, str(e), sim.time - start, [obj])
