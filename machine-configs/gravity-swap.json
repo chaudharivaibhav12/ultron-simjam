@@ -13,6 +13,6 @@
   "services": [
     { "name": "simjam-test", "api": "rdk:service:generic", "model": "hackathons:gravity-swap:simjam-test",
       "attributes": { "robot": "panda", "policy": "scripted", "physics": "space", "jolt": 0.015, "seed": 1,
-                      "grid_robots": ["panda", "ur5e"], "grid_physics": ["earth", "space"] } }
+                      "grid_robots": ["panda", "ur5e", "xarm7"], "grid_physics": ["earth", "space"] } }
   ]
 }

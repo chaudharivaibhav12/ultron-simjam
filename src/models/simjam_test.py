@@ -3,6 +3,8 @@
 Attributes (all optional) choose robot, policy and physics; any of them can be overridden per run:
     {"command": "run"}
     {"command": "run", "robot": "ur5e", "physics": "earth"}
+    {"command": "run", "robot": "xarm7", "policy": "openloop"}   # the hardcoded baseline: FAILs in space
+    {"command": "run", "perception": "vision"}   # policies see only the cameras (experimental)
     {"command": "run", "jolt": 0.3}        # a kick too hard to catch: should FAIL
     {"command": "run", "realtime": false}   # as fast as possible, instead of at watchable speed
     {"command": "run", "grid": true}          # every robot x physics in "grid_robots"/"grid_physics"
@@ -30,7 +32,7 @@ from rover.runner import DEFAULTS, run_episode, run_grid  # noqa: E402
 from rover.sim.env import SIM  # noqa: E402
 
 LOGGER = getLogger(__name__)
-KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "parts", "rescue")
+KEYS = ("robot", "policy", "physics", "jolt", "seed", "memory", "parts", "rescue", "perception")
 
 
 class SimJamTest(Generic, EasyResource):
@@ -52,6 +54,8 @@ class SimJamTest(Generic, EasyResource):
             raise ValueError(f"robot must be one of {robots.available()}")
         if "policy" in a and a["policy"] not in skills.POLICIES:
             raise ValueError(f"policy must be one of {skills.POLICIES}")
+        if "perception" in a and a["perception"] not in ("truth", "vision"):
+            raise ValueError("perception must be truth or vision")
         if "physics" in a and a["physics"] not in ("earth", "moon", "space"):
             raise ValueError("physics must be earth, moon or space")
         return [], []
