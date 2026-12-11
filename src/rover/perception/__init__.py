@@ -65,6 +65,7 @@ class Perception:
         self.rig = CameraRig(cfg)
         self.model = None
         self.on_update = None
+        self.attached = {}
         self.custom_detector = None   # set_detector(ViamVisionDetector(robot, CONFIG["viam"])) to use YOLO on a machine
         self.last_frames = []
         self.last_dets = {}
