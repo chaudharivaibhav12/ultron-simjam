@@ -188,6 +188,8 @@ class Guard:
                     self.note("repair interrupted", "battery")
                     self.target = None
                     self.rescue(arm, e.obj)
+                    if sim.data.eq_active[sim.model.equality("eq_battery").id]:
+                        return SkillResult(True, "done", sim.time - start, ["battery"])  # it was already fitted
                     self.note("repair resumed", "battery")
             except catch.Fail as e:
                 return SkillResult(False, str(e), sim.time - start, ["battery"])
