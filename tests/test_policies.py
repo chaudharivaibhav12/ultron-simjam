@@ -3,6 +3,7 @@
     python -m pytest -q                 # whole matrix, about a minute
     python -m pytest -q -k xarm7        # one robot
     python -m pytest -q -k openloop     # one policy
+    RUN_SLOW=1 python -m pytest -q -k mpc   # the MPC policy too (minutes)
 
 EXPECTED is the contract: a policy that should pass and fails is a bug, and so is a
 baseline that should fail and passes (it would mean the space case got too easy).
@@ -27,6 +28,9 @@ EXPECTED = {
     "scripted": {"earth": True, "space": True},
     "openloop": {"earth": True, "space": False},
 }
+# MPC plans with ~1,500 simulated rollouts a second: a couple of minutes per run, so opt in with RUN_SLOW=1.
+# Earth passes on every robot; catching in space is not reliable yet, so only Earth is a contract.
+SLOW = {"mpc": {"earth": True}}
 
 
 def test_robots_present():
@@ -39,3 +43,11 @@ def test_robots_present():
 def test_policy(policy, robot, physics):
     r = run_episode(robot=robot, physics=physics, policy=policy, seed=1)
     assert r["passed"] == EXPECTED[policy][physics], f"{r['summary']} {r['metrics']['failures']}"
+
+
+@pytest.mark.skipif(not os.environ.get("RUN_SLOW"), reason="slow: set RUN_SLOW=1")
+@pytest.mark.parametrize("robot", ROBOTS)
+@pytest.mark.parametrize("policy", list(SLOW))
+def test_slow_policy_earth(policy, robot):
+    r = run_episode(robot=robot, physics="earth", policy=policy, seed=1)
+    assert r["passed"] == SLOW[policy]["earth"], f"{r['summary']} {r['metrics']['failures']}"

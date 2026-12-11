@@ -58,6 +58,7 @@ class Sim:
                 spec = mujoco.MjSpec.from_file(str(self.scene_path))
                 new = robots.load(robot)
                 robots.attach(spec, new)
+                _add_planner_sensors(spec)
                 self.model = spec.compile()
                 self.robot = new
             self.data = mujoco.MjData(self.model)
@@ -250,3 +251,13 @@ def _has_camera(m, c):
 
 # One shared Sim per process: the simjam-test service and the scene camera both use it.
 SIM = Sim()
+
+
+def _add_planner_sensors(spec):
+    """What the MPC policy reads from its rollouts: gripper pose, and where each part goes."""
+    S, O = mujoco.mjtSensor, mujoco.mjtObj
+    spec.add_sensor(name="mpc_tcp_pos", type=S.mjSENS_FRAMEPOS, objtype=O.mjOBJ_SITE, objname="robot/tcp")
+    spec.add_sensor(name="mpc_tcp_x", type=S.mjSENS_FRAMEXAXIS, objtype=O.mjOBJ_SITE, objname="robot/tcp")
+    spec.add_sensor(name="mpc_tcp_z", type=S.mjSENS_FRAMEZAXIS, objtype=O.mjOBJ_SITE, objname="robot/tcp")
+    for o in LOOSE:
+        spec.add_sensor(name=f"mpc_{o}_pos", type=S.mjSENS_FRAMEPOS, objtype=O.mjOBJ_BODY, objname=o)
